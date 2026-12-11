@@ -1,7 +1,9 @@
 import { useCallback, useState } from 'react';
 import { Alert } from 'react-native';
-import { launchImageLibrary } from 'react-native-image-picker';
-import type { Asset } from 'react-native-image-picker';
+import DocumentPicker, {
+  isCancel,
+  type DocumentPickerResponse,
+} from 'react-native-document-picker';
 import { isSupportedAudioMime, type AudioFile } from '@/types/audio';
 import { generateId } from '@/utils/id';
 
@@ -10,22 +12,22 @@ export interface UseAudioPickerResult {
   pickAudioFiles: () => Promise<AudioFile[]>;
 }
 
-function toAudioFile(asset: Asset): AudioFile | null {
-  if (!asset.uri) {
+function toAudioFile(doc: DocumentPickerResponse): AudioFile | null {
+  if (!doc.uri) {
     return null;
   }
-  const mimeType = asset.type ?? null;
+  const mimeType = doc.type ?? null;
   if (mimeType !== null && !isSupportedAudioMime(mimeType)) {
     return null;
   }
-  const fallbackName = asset.fileName ?? asset.uri.split('/').pop() ?? 'Unknown audio';
+  const fallbackName = doc.name ?? doc.uri.split('/').pop() ?? 'Unknown audio';
   return {
     id: generateId('audio'),
-    uri: asset.uri,
+    uri: doc.uri,
     name: fallbackName,
     mimeType,
-    sizeBytes: typeof asset.fileSize === 'number' ? asset.fileSize : null,
-    durationMs: typeof asset.duration === 'number' ? Math.round(asset.duration * 1000) : null,
+    sizeBytes: typeof doc.size === 'number' ? doc.size : null,
+    durationMs: null,
     source: 'library',
     addedAt: Date.now(),
   };
@@ -37,33 +39,20 @@ export function useAudioPicker(): UseAudioPickerResult {
   const pickAudioFiles = useCallback(async (): Promise<AudioFile[]> => {
     setIsPicking(true);
     try {
-      const result = await launchImageLibrary({
-        mediaType: 'audio',
-        selectionLimit: 0,
-        includeBase64: false,
+      const results = await DocumentPicker.pick({
+        type: [DocumentPicker.types.audio],
+        allowMultiSelection: true,
+        copyTo: 'documentDirectory',
       });
 
-      if (result.didCancel) {
-        return [];
-      }
-
-      if (result.errorCode) {
-        Alert.alert(
-          'Could not open library',
-          result.errorMessage ?? 'The media library could not be opened. Please try again.',
-        );
-        return [];
-      }
-
-      const assets = result.assets ?? [];
-      if (assets.length === 0) {
+      if (results.length === 0) {
         return [];
       }
 
       const mapped: AudioFile[] = [];
       let unsupportedCount = 0;
-      for (const asset of assets) {
-        const file = toAudioFile(asset);
+      for (const doc of results) {
+        const file = toAudioFile(doc);
         if (file === null) {
           unsupportedCount += 1;
         } else {
@@ -79,8 +68,14 @@ export function useAudioPicker(): UseAudioPickerResult {
       }
 
       return mapped;
-    } catch {
-      Alert.alert('Unexpected error', 'Something went wrong while picking audio files.');
+    } catch (error) {
+      if (isCancel(error)) {
+        return [];
+      }
+      Alert.alert(
+        'Could not open file picker',
+        'The system file picker could not be opened. Please try again.',
+      );
       return [];
     } finally {
       setIsPicking(false);
