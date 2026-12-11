@@ -54,6 +54,47 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x android/gradlew
 
+      - name: Verify project config files
+        run: |
+          echo "===== babel.config.js ====="
+          cat babel.config.js || echo "(missing)"
+          echo "===== metro.config.js ====="
+          cat metro.config.js || echo "(missing)"
+          echo "===== tailwind.config.js ====="
+          cat tailwind.config.js || echo "(missing)"
+          echo "===== global.css ====="
+          head -n 20 global.css || echo "(missing)"
+          echo "===== package.json (deps) ====="
+          node -e "const p=require('./package.json');console.log(JSON.stringify({dependencies:p.dependencies,devDependencies:p.devDependencies},null,2))"
+
+      - name: Debug JS bundle (manual)
+        run: |
+          set +e
+          npx react-native bundle \
+            --platform android \
+            --dev false \
+            --minify true \
+            --entry-file index.js \
+            --bundle-output /tmp/index.android.bundle \
+            --assets-dest /tmp/res \
+            > /tmp/bundle.log 2>&1
+          EXIT=$?
+          echo "===== BUNDLE EXIT CODE: $EXIT ====="
+          echo "===== BUNDLE LOG (last 300 lines) ====="
+          tail -n 300 /tmp/bundle.log
+          echo "===== ERROR LINES ====="
+          grep -n -B 2 -A 20 -E "(SyntaxError|Cannot find module|Unable to resolve|error:|Error:|ERROR)" /tmp/bundle.log || echo "(no explicit error lines)"
+          exit $EXIT
+
+      - name: Upload bundle log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundle-log
+          path: /tmp/bundle.log
+          retention-days: 7
+          if-no-files-found: ignore
+
       - name: Build Release APK
         working-directory: android
         env:
@@ -71,8 +112,9 @@ jobs:
           echo "===== ROOT CAUSE ====="
           grep -n -A 30 "What went wrong" gradle-build.log || echo "(no 'What went wrong' section found)"
 
-          echo "===== FIRST COMPILATION ERRORS ====="
-          grep -n -m 10 -B 2 -A 15 -E "(error:|FAILURE:|Could not|Caused by:)" gradle-build.log || echo "(no compilation errors found)"
+          echo "===== BUNDLER-RELATED ERRORS ====="
+          grep -n -B 3 -A 25 "createBundleReleaseJsAndAssets" gradle-build.log | head -n 300 || true
+          grep -n -B 2 -A 20 -E "(SyntaxError|Cannot find module|Unable to resolve|error:|ERROR)" gradle-build.log | head -n 300 || true
 
           echo "===== LAST 150 LINES ====="
           tail -n 150 gradle-build.log
