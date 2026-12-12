@@ -16,7 +16,7 @@ function absoluteUrl(path: string): string {
     return path;
   }
   const base = apiClient.defaults.baseURL ?? '';
-  return `${base}${path}`;
+  return `${base}${path.startsWith('/') ? path : `/${path}`}`;
 }
 
 export async function separateAudio(
