@@ -48,7 +48,9 @@ export default function NarrationMarkerScreen(): React.ReactElement {
   const [endInput, setEndInput] = useState<string>('');
   const [isSaving, setIsSaving] = useState<boolean>(false);
 
-  const inputBg = isDark ? 'bg-dark-bg border-dark-border text-dark-text' : 'bg-background border-border text-text';
+  const inputBg = isDark
+    ? 'bg-dark-bg border-dark-border text-dark-text'
+    : 'bg-background border-border text-text';
 
   const totalNarrationMs = useMemo<number>(() => getTotalNarrationMs(ranges), [ranges]);
 
@@ -235,4 +237,4 @@ export default function NarrationMarkerScreen(): React.ReactElement {
       <LoadingOverlay visible={isSaving} message="Muting narration and mixing…" />
     </SafeAreaView>
   );
-    }
+}
