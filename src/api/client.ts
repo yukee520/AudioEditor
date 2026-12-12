@@ -2,7 +2,7 @@ import axios, { type AxiosInstance, type InternalAxiosRequestConfig } from 'axio
 import { generateId } from '@/utils/id';
 
 const API_BASE_URL = 'https://yukeemc-audio-processor-backend.hf.space';
-const REQUEST_TIMEOUT_MS = 180000;
+const REQUEST_TIMEOUT_MS = 300000;
 
 export const apiClient: AxiosInstance = axios.create({
   baseURL: API_BASE_URL,
