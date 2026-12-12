@@ -10,6 +10,9 @@ export type RootStackParamList = {
   NarrationMarker: {
     audioFile: AudioFile;
     existingMarker: NarrationMarker | null;
+    jobId: string;
+    vocalsUrl: string;
+    accompanimentUrl: string;
   };
 };
 
