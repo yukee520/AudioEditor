@@ -3,11 +3,12 @@ import { Alert, FlatList, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import Ionicons from 'react-native-vector-icons/Ionicons';
 import Toast from 'react-native-toast-message';
 import type { RootStackParamList } from '@/types/navigation';
 import type { NarrationMarker, TimeRange } from '@/types/narration';
 import { getTotalNarrationMs, isValidTimeRange, sortRanges } from '@/types/narration';
+import { muteAndMix } from '@/api/tasks';
+import { getErrorMessage } from '@/utils/error';
 import { generateId } from '@/utils/id';
 import { formatDuration } from '@/utils/format';
 import { useAppTheme } from '@/hooks/useAppTheme';
@@ -17,6 +18,7 @@ import AppButton from '@/components/AppButton';
 import SectionHeader from '@/components/SectionHeader';
 import TimeRangeRow from '@/components/TimeRangeRow';
 import EmptyState from '@/components/EmptyState';
+import LoadingOverlay from '@/components/LoadingOverlay';
 
 type NarrationNavigation = NativeStackNavigationProp<RootStackParamList, 'NarrationMarker'>;
 type NarrationRoute = RouteProp<RootStackParamList, 'NarrationMarker'>;
@@ -37,13 +39,14 @@ export default function NarrationMarkerScreen(): React.ReactElement {
   const navigation = useNavigation<NarrationNavigation>();
   const route = useRoute<NarrationRoute>();
   const { isDark } = useAppTheme();
-  const { audioFile, existingMarker } = route.params;
+  const { audioFile, existingMarker, jobId } = route.params;
 
   const [ranges, setRanges] = useState<TimeRange[]>(() =>
     existingMarker ? sortRanges(existingMarker.ranges) : [],
   );
   const [startInput, setStartInput] = useState<string>('');
   const [endInput, setEndInput] = useState<string>('');
+  const [isSaving, setIsSaving] = useState<boolean>(false);
 
   const inputBg = isDark ? 'bg-dark-bg border-dark-border text-dark-text' : 'bg-background border-border text-text';
 
@@ -111,26 +114,42 @@ export default function NarrationMarkerScreen(): React.ReactElement {
     setRanges((current) => current.filter((range) => range.id !== id));
   }, []);
 
-  const handleSave = useCallback((): void => {
+  const handleSave = useCallback(async (): Promise<void> => {
     if (ranges.length === 0) {
       Alert.alert('No segments', 'Add at least one narration segment before saving.', [
         { text: 'OK', style: 'cancel' },
       ]);
       return;
     }
-    const marker: NarrationMarker = {
-      fileName: audioFile.name,
-      sourceUri: audioFile.uri,
-      ranges,
-      updatedAt: Date.now(),
-    };
-    Toast.show({
-      type: 'success',
-      text1: 'Narration segments saved',
-      text2: `${marker.ranges.length} segment${marker.ranges.length === 1 ? '' : 's'} marked.`,
-    });
-    navigation.goBack();
-  }, [audioFile.name, audioFile.uri, navigation, ranges]);
+    setIsSaving(true);
+    try {
+      const result = await muteAndMix(jobId, ranges, false);
+      const marker: NarrationMarker = {
+        fileName: audioFile.name,
+        sourceUri: audioFile.uri,
+        ranges,
+        updatedAt: Date.now(),
+      };
+      Toast.show({
+        type: 'success',
+        text1: 'Processing complete',
+        text2: `${marker.ranges.length} segment${marker.ranges.length === 1 ? '' : 's'} muted. Final m4a is ready.`,
+      });
+      Alert.alert(
+        'Output ready',
+        result.outputUrl,
+        [{ text: 'OK', onPress: () => navigation.goBack() }],
+      );
+    } catch (error) {
+      Toast.show({
+        type: 'error',
+        text1: 'Processing failed',
+        text2: getErrorMessage(error),
+      });
+    } finally {
+      setIsSaving(false);
+    }
+  }, [audioFile.name, audioFile.uri, jobId, navigation, ranges]);
 
   const renderHeader = (): React.ReactElement => (
     <View>
@@ -200,8 +219,10 @@ export default function NarrationMarkerScreen(): React.ReactElement {
           ranges.length > 0 ? (
             <View className="pt-4">
               <AppButton
-                label="Save segments"
-                onPress={handleSave}
+                label="Save segments & mix"
+                onPress={() => {
+                  void handleSave();
+                }}
                 iconName="checkmark-circle-outline"
                 fullWidth
                 size="lg"
@@ -211,6 +232,7 @@ export default function NarrationMarkerScreen(): React.ReactElement {
         }
         contentContainerClassName="px-4 pt-4 pb-8"
       />
+      <LoadingOverlay visible={isSaving} message="Muting narration and mixing…" />
     </SafeAreaView>
   );
-}
+    }
