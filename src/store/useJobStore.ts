@@ -35,9 +35,7 @@ export const useJobStore = create<JobState>()(
       upsertJob: (job: LocalJob): void => {
         set((state) => {
           const index = state.jobs.findIndex((j) => j.jobId === job.jobId);
-          if (index === -1) {
-            return { jobs: [job, ...state.jobs] };
-          }
+          if (index === -1) return { jobs: [job, ...state.jobs] };
           const next = [...state.jobs];
           next[index] = { ...next[index], ...job, updatedAt: Date.now() };
           return { jobs: next };
@@ -53,12 +51,8 @@ export const useJobStore = create<JobState>()(
       removeJob: (jobId: string): void => {
         set((state) => ({ jobs: state.jobs.filter((job) => job.jobId !== jobId) }));
       },
-      clearJobs: (): void => {
-        set({ jobs: [] });
-      },
-      getJob: (jobId: string): LocalJob | undefined => {
-        return get().jobs.find((job) => job.jobId === jobId);
-      },
+      clearJobs: (): void => set({ jobs: [] }),
+      getJob: (jobId: string): LocalJob | undefined => get().jobs.find((job) => job.jobId === jobId),
     }),
     {
       name: 'job-store',
