@@ -3,8 +3,6 @@ import type { TimeRange } from '@/types/narration';
 
 export interface SeparateResult {
   jobId: string;
-  vocalsUrl: string;
-  accompanimentUrl: string;
 }
 
 export interface FinalizeResult {
@@ -30,19 +28,11 @@ export async function separateAudio(
     name,
     type: mimeType ?? 'audio/mpeg',
   } as unknown as Blob);
-  const response = await apiClient.post<SeparateResult>('/api/separate', form);
-  return {
-    jobId: response.data.jobId,
-    vocalsUrl: absoluteUrl(response.data.vocalsUrl),
-    accompanimentUrl: absoluteUrl(response.data.accompanimentUrl),
-  };
-}
-
-export async function suppressBreath(jobId: string): Promise<string> {
-  const form = new FormData();
-  form.append('job_id', jobId);
-  const response = await apiClient.post<{ vocalsUrl: string }>('/api/suppress-breath', form);
-  return absoluteUrl(response.data.vocalsUrl);
+  const response = await apiClient.post<SeparateResult>('/api/separate', form, {
+    headers: { 'Content-Type': undefined } as unknown as Record<string, string>,
+    transformRequest: (data) => data,
+  });
+  return { jobId: response.data.jobId };
 }
 
 export async function muteAndMix(
@@ -57,6 +47,9 @@ export async function muteAndMix(
     JSON.stringify(ranges.map((r) => ({ startMs: r.startMs, endMs: r.endMs }))),
   );
   form.append('use_breath_processed', useBreathProcessed ? 'true' : 'false');
-  const response = await apiClient.post<{ outputUrl: string }>('/api/mute-and-mix', form);
+  const response = await apiClient.post<{ outputUrl: string }>('/api/mute-and-mix', form, {
+    headers: { 'Content-Type': undefined } as unknown as Record<string, string>,
+    transformRequest: (data) => data,
+  });
   return { outputUrl: absoluteUrl(response.data.outputUrl) };
 }
