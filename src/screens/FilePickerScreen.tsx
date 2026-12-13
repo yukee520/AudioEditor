@@ -54,9 +54,9 @@ export default function FilePickerScreen(): React.ReactElement {
         jobId: result.jobId,
         fileName: selected.name,
         sourceUri: selected.uri,
-        status: 'separated',
-        vocalsUrl: result.vocalsUrl,
-        accompanimentUrl: result.accompanimentUrl,
+        status: 'queued',
+        vocalsUrl: null,
+        accompanimentUrl: null,
         outputUrl: null,
         error: null,
         ranges: [],
@@ -164,7 +164,7 @@ export default function FilePickerScreen(): React.ReactElement {
       />
       <LoadingOverlay
         visible={isPicking || isUploading}
-        message={isUploading ? 'Uploading and separating stems…' : 'Opening picker…'}
+        message={isUploading ? 'Uploading audio file…' : 'Opening picker…'}
       />
     </SafeAreaView>
   );
