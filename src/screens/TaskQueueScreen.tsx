@@ -1,52 +1,194 @@
-import React, { useCallback } from 'react';
-import { FlatList, RefreshControl, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { FlatList, Pressable, RefreshControl, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '@/types/navigation';
-import type { Task } from '@/types/task';
-import { useTasks } from '@/hooks/useTasks';
+import type { RemoteJob } from '@/api/jobs';
+import { listJobs } from '@/api/jobs';
+import { useJobStore, type LocalJob } from '@/store/useJobStore';
 import { useAppTheme } from '@/hooks/useAppTheme';
+import { getErrorMessage } from '@/utils/error';
+import { formatRelativeTime } from '@/utils/format';
 import ScreenHeader from '@/components/ScreenHeader';
-import TaskListItem from '@/components/TaskListItem';
+import AppButton from '@/components/AppButton';
+import StatusBadge from '@/components/StatusBadge';
+import ProgressBar from '@/components/ProgressBar';
 import EmptyState from '@/components/EmptyState';
 import ErrorState from '@/components/ErrorState';
+import SectionHeader from '@/components/SectionHeader';
+import AppCard from '@/components/AppCard';
 
 type TaskQueueNavigation = NativeStackNavigationProp<RootStackParamList>;
+
+const POLL_INTERVAL_MS = 10000;
+
+function statusToProgress(status: LocalJob['status']): number {
+  switch (status) {
+    case 'separating':
+      return 40;
+    case 'separated':
+      return 60;
+    case 'mixing':
+      return 85;
+    case 'completed':
+      return 100;
+    case 'failed':
+      return 100;
+    default:
+      return 0;
+  }
+}
+
+function statusToLabel(status: LocalJob['status']): string {
+  switch (status) {
+    case 'separating':
+      return 'Separating stems';
+    case 'separated':
+      return 'Ready to mark narration';
+    case 'mixing':
+      return 'Mixing final audio';
+    case 'completed':
+      return 'Completed';
+    case 'failed':
+      return 'Failed';
+    default:
+      return 'Unknown';
+  }
+}
+
+function toTaskStatus(status: LocalJob['status']): 'pending' | 'processing' | 'completed' | 'failed' {
+  if (status === 'completed') {
+    return 'completed';
+  }
+  if (status === 'failed') {
+    return 'failed';
+  }
+  if (status === 'separated') {
+    return 'pending';
+  }
+  return 'processing';
+}
 
 export default function TaskQueueScreen(): React.ReactElement {
   const navigation = useNavigation<TaskQueueNavigation>();
   const { isDark } = useAppTheme();
-  const { tasks, isLoading, isRefreshing, isError, errorMessage, refresh, refetch, activeCount } = useTasks();
+  const jobs = useJobStore((state) => state.jobs);
+  const updateJob = useJobStore((state) => state.updateJob);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  const handleOpenTask = useCallback(
-    (taskId: string): void => {
-      navigation.navigate('TaskDetail', { taskId });
-    },
-    [navigation],
+  const syncOnce = useCallback(async (): Promise<void> => {
+    try {
+      const remoteJobs: RemoteJob[] = await listJobs();
+      for (const remote of remoteJobs) {
+        const local = jobs.find((job) => job.jobId === remote.jobId);
+        if (!local) {
+          continue;
+        }
+        if (
+          remote.status !== local.status ||
+          remote.outputUrl !== local.outputUrl ||
+          remote.error !== local.error
+        ) {
+          updateJob(remote.jobId, {
+            status: remote.status,
+            outputUrl: remote.outputUrl,
+            error: remote.error,
+          });
+        }
+      }
+      setSyncError(null);
+    } catch (error) {
+      setSyncError(getErrorMessage(error));
+    }
+  }, [jobs, updateJob]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void syncOnce();
+      intervalRef.current = setInterval(() => {
+        void syncOnce();
+      }, POLL_INTERVAL_MS);
+      return () => {
+        if (intervalRef.current !== null) {
+          clearInterval(intervalRef.current);
+          intervalRef.current = null;
+        }
+      };
+    }, [syncOnce]),
   );
+
+  useEffect(() => {
+    return () => {
+      if (intervalRef.current !== null) {
+        clearInterval(intervalRef.current);
+        intervalRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleRefresh = useCallback(async (): Promise<void> => {
+    setIsRefreshing(true);
+    await syncOnce();
+    setIsRefreshing(false);
+  }, [syncOnce]);
 
   const handleStartNew = useCallback((): void => {
     navigation.navigate('FilePicker');
   }, [navigation]);
 
+  const handleOpenJob = useCallback(
+    (job: LocalJob): void => {
+      if (job.status === 'completed' && job.outputUrl) {
+        navigation.navigate('TaskDetail', { taskId: job.jobId });
+        return;
+      }
+      if (job.status === 'failed') {
+        navigation.navigate('TaskDetail', { taskId: job.jobId });
+        return;
+      }
+      const audioFile = {
+        id: job.jobId,
+        uri: job.sourceUri,
+        name: job.fileName,
+        mimeType: null,
+        sizeBytes: null,
+        durationMs: null,
+        source: 'library' as const,
+        addedAt: job.createdAt,
+      };
+      navigation.navigate('NarrationMarker', {
+        audioFile,
+        existingMarker: job.ranges.length > 0
+          ? { fileName: job.fileName, sourceUri: job.sourceUri, ranges: job.ranges, updatedAt: job.updatedAt }
+          : null,
+        jobId: job.jobId,
+        vocalsUrl: job.vocalsUrl ?? '',
+        accompanimentUrl: job.accompanimentUrl ?? '',
+      });
+    },
+    [navigation],
+  );
+
   const renderEmpty = (): React.ReactElement => {
-    if (isLoading) {
+    if (syncError) {
       return (
-        <View className="items-center justify-center py-16">
-          <Text className="text-sm text-muted dark:text-dark-muted">Loading tasks…</Text>
-        </View>
+        <ErrorState
+          message={syncError}
+          onRetry={() => {
+            void handleRefresh();
+          }}
+        />
       );
-    }
-    if (isError) {
-      return <ErrorState message={errorMessage ?? 'Unable to load tasks.'} onRetry={refetch} />;
     }
     return (
       <EmptyState
         iconName="list-outline"
         title="Your queue is empty"
-        description="Queue a batch to see processing tasks here."
-        actionLabel="Start new batch"
+        description="Upload an audio file to start a new processing task."
+        actionLabel="Upload audio"
         onActionPress={handleStartNew}
       />
     );
@@ -55,20 +197,78 @@ export default function TaskQueueScreen(): React.ReactElement {
   return (
     <SafeAreaView className="flex-1 bg-background dark:bg-dark-bg" edges={['top', 'left', 'right']}>
       <ScreenHeader
-        title="Task queue"
-        subtitle={activeCount > 0 ? `${activeCount} active task${activeCount === 1 ? '' : 's'}` : 'All tasks'}
+        title="Tasks"
+        subtitle={jobs.length > 0 ? `${jobs.length} task${jobs.length === 1 ? '' : 's'}` : 'No tasks yet'}
+        rightIconName="add"
+        onRightPress={handleStartNew}
       />
-      <FlatList<Task>
-        data={tasks}
-        keyExtractor={(item) => item.id}
-        renderItem={({ item }) => <TaskListItem task={item} onPress={handleOpenTask} />}
+      <FlatList<LocalJob>
+        data={jobs}
+        keyExtractor={(item) => item.jobId}
+        renderItem={({ item }) => (
+          <Pressable
+            onPress={() => handleOpenJob(item)}
+            accessibilityRole="button"
+            className="bg-card dark:bg-dark-card rounded-2xl border border-border dark:border-dark-border p-4 mb-3 active:opacity-80"
+          >
+            <View className="flex-row items-start justify-between mb-2">
+              <View className="flex-1 mr-2">
+                <Text
+                  numberOfLines={1}
+                  className="text-base font-semibold text-text dark:text-dark-text"
+                >
+                  {item.fileName}
+                </Text>
+                <Text className="text-xs text-muted dark:text-dark-muted mt-1">
+                  {formatRelativeTime(item.createdAt)}
+                </Text>
+              </View>
+              <StatusBadge status={toTaskStatus(item.status)} />
+            </View>
+            <ProgressBar
+              percent={statusToProgress(item.status)}
+              height="sm"
+              tone={
+                item.status === 'failed'
+                  ? 'danger'
+                  : item.status === 'completed'
+                    ? 'success'
+                    : 'primary'
+              }
+            />
+            <Text className="text-xs text-muted dark:text-dark-muted mt-1.5">
+              {statusToLabel(item.status)}
+              {item.error ? ` · ${item.error}` : ''}
+            </Text>
+          </Pressable>
+        )}
+        ListHeaderComponent={
+          jobs.length > 0 ? (
+            <View className="mb-2">
+              <SectionHeader title="All tasks" />
+            </View>
+          ) : null
+        }
         ListEmptyComponent={renderEmpty}
+        ListFooterComponent={
+          jobs.length > 0 ? (
+            <View className="pt-4">
+              <AppButton
+                label="Upload new audio"
+                onPress={handleStartNew}
+                iconName="cloud-upload-outline"
+                fullWidth
+                variant="secondary"
+              />
+            </View>
+          ) : null
+        }
         contentContainerClassName="px-4 pt-4 pb-8"
         refreshControl={
           <RefreshControl
             refreshing={isRefreshing}
             onRefresh={() => {
-              void refresh();
+              void handleRefresh();
             }}
             tintColor={isDark ? '#F1F5F9' : '#2563EB'}
             colors={['#2563EB']}
@@ -78,4 +278,4 @@ export default function TaskQueueScreen(): React.ReactElement {
       />
     </SafeAreaView>
   );
-}
+      }
