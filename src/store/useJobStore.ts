@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import type { RemoteJobStatus } from '@/api/jobs';
+import type { RemoteJobStatus, AutoSpeechRange } from '@/api/jobs';
 import type { TimeRange } from '@/types/narration';
 
 export interface LocalJob {
@@ -12,6 +12,7 @@ export interface LocalJob {
   vocalsUrl: string | null;
   accompanimentUrl: string | null;
   outputUrl: string | null;
+  autoSpeechRanges: AutoSpeechRange[];
   error: string | null;
   ranges: TimeRange[];
   createdAt: number;
