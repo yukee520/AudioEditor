@@ -1,147 +1,118 @@
-import React, { useCallback, useMemo, useState } from 'react';
-import { Alert, FlatList, Text, TextInput, View } from 'react-native';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Alert, FlatList, Pressable, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation, useRoute, type RouteProp } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import TrackPlayer, { useProgress, State, usePlaybackState } from 'react-native-track-player';
 import Toast from 'react-native-toast-message';
+import Ionicons from 'react-native-vector-icons/Ionicons';
 import type { RootStackParamList } from '@/types/navigation';
-import type { NarrationMarker, TimeRange } from '@/types/narration';
-import { getTotalNarrationMs, isValidTimeRange, sortRanges } from '@/types/narration';
+import type { TimeRange } from '@/types/narration';
+import type { AutoSpeechRange } from '@/api/jobs';
 import { muteAndMix } from '@/api/tasks';
 import { getErrorMessage } from '@/utils/error';
-import { generateId } from '@/utils/id';
+import { useJobStore } from '@/store/useJobStore';
 import { formatDuration } from '@/utils/format';
-import { useAppTheme } from '@/hooks/useAppTheme';
 import ScreenHeader from '@/components/ScreenHeader';
 import AppCard from '@/components/AppCard';
 import AppButton from '@/components/AppButton';
 import SectionHeader from '@/components/SectionHeader';
-import TimeRangeRow from '@/components/TimeRangeRow';
-import EmptyState from '@/components/EmptyState';
 import LoadingOverlay from '@/components/LoadingOverlay';
 
-type NarrationNavigation = NativeStackNavigationProp<RootStackParamList, 'NarrationMarker'>;
-type NarrationRoute = RouteProp<RootStackParamList, 'NarrationMarker'>;
+type Nav = NativeStackNavigationProp<RootStackParamList, 'NarrationMarker'>;
+type Route = RouteProp<RootStackParamList, 'NarrationMarker'>;
 
-function parseSeconds(input: string): number | null {
-  const trimmed = input.trim();
-  if (trimmed.length === 0) {
-    return null;
-  }
-  const asNumber = Number(trimmed.replace(',', '.'));
-  if (!Number.isFinite(asNumber) || asNumber < 0) {
-    return null;
-  }
-  return Math.round(asNumber * 1000);
+// 将后端返回的简单格式转为前端需要的带 ID 的格式
+interface ReviewSegment extends TimeRange {
+  isAutoDetected: boolean;
 }
 
 export default function NarrationMarkerScreen(): React.ReactElement {
-  const navigation = useNavigation<NarrationNavigation>();
-  const route = useRoute<NarrationRoute>();
-  const { isDark } = useAppTheme();
-  const { audioFile, existingMarker, jobId } = route.params;
+  const navigation = useNavigation<Nav>();
+  const route = useRoute<Route>();
+  const { jobId, vocalsUrl, audioFile } = route.params;
+  const updateJob = useJobStore((state) => state.updateJob);
+  const job = useJobStore((state) => state.getJob(jobId));
 
-  const [ranges, setRanges] = useState<TimeRange[]>(() =>
-    existingMarker ? sortRanges(existingMarker.ranges) : [],
-  );
-  const [startInput, setStartInput] = useState<string>('');
-  const [endInput, setEndInput] = useState<string>('');
+  const [segments, setSegments] = useState<ReviewSegment[]>([]);
   const [isSaving, setIsSaving] = useState<boolean>(false);
 
-  const inputBg = isDark
-    ? 'bg-dark-bg border-dark-border text-dark-text'
-    : 'bg-background border-border text-text';
+  const progress = useProgress();
+  const playerState = usePlaybackState();
 
-  const totalNarrationMs = useMemo<number>(() => getTotalNarrationMs(ranges), [ranges]);
+  // 1. 初始化播放器 & 加载自动标记
+  useEffect(() => {
+    const initData = async () => {
+      // 初始化播放器
+      try {
+        await TrackPlayer.setupPlayer();
+        await TrackPlayer.add({
+          id: jobId,
+          url: vocalsUrl || '',
+          title: audioFile.name,
+          artist: 'Vocals (Processed)',
+        });
+      } catch (e) {
+        console.log('Player setup error', e);
+      }
 
-  const handleBack = useCallback((): void => {
-    navigation.goBack();
-  }, [navigation]);
-
-  const handleAddRange = useCallback((): void => {
-    const startMs = parseSeconds(startInput);
-    const endMs = parseSeconds(endInput);
-
-    if (startMs === null || endMs === null) {
-      Toast.show({
-        type: 'error',
-        text1: 'Invalid time',
-        text2: 'Enter start and end times in seconds, e.g. 12.5',
-      });
-      return;
-    }
-
-    const candidate: TimeRange = {
-      id: generateId('range'),
-      startMs,
-      endMs,
+      // 加载自动标记
+      if (job?.autoSpeechRanges) {
+        const loaded = job.autoSpeechRanges.map((r: AutoSpeechRange, index: number) => ({
+          id: `auto_${index}`,
+          startMs: r.startMs,
+          endMs: r.endMs,
+          isAutoDetected: true,
+        }));
+        setSegments(loaded);
+      }
     };
+    void initData();
 
-    if (!isValidTimeRange(candidate)) {
-      Toast.show({
-        type: 'error',
-        text1: 'Invalid range',
-        text2: 'End time must be greater than start time.',
-      });
-      return;
+    return () => {
+      TrackPlayer.reset();
+    };
+  }, [jobId, vocalsUrl, audioFile.name, job]);
+
+  // 2. 播放/暂停控制
+  const handlePlayPause = useCallback(async () => {
+    if (playerState.state === State.Playing) {
+      await TrackPlayer.pause();
+    } else {
+      await TrackPlayer.play();
     }
+  }, [playerState.state]);
 
-    if (audioFile.durationMs !== null && endMs > audioFile.durationMs) {
-      Toast.show({
-        type: 'error',
-        text1: 'Out of bounds',
-        text2: `The file is only ${formatDuration(audioFile.durationMs)} long.`,
-      });
-      return;
-    }
-
-    const overlaps = ranges.some(
-      (range) => startMs < range.endMs && endMs > range.startMs,
-    );
-    if (overlaps) {
-      Toast.show({
-        type: 'error',
-        text1: 'Overlapping range',
-        text2: 'This narration segment overlaps an existing one.',
-      });
-      return;
-    }
-
-    setRanges((current) => sortRanges([...current, candidate]));
-    setStartInput('');
-    setEndInput('');
-  }, [audioFile.durationMs, endInput, ranges, startInput]);
-
-  const handleRemoveRange = useCallback((id: string): void => {
-    setRanges((current) => current.filter((range) => range.id !== id));
+  // 3. 进度条拖动跳转
+  const handleSeek = useCallback(async (value: number) => {
+    await TrackPlayer.seekTo(value);
   }, []);
 
-  const handleSave = useCallback(async (): Promise<void> => {
-    if (ranges.length === 0) {
-      Alert.alert('No segments', 'Add at least one narration segment before saving.', [
-        { text: 'OK', style: 'cancel' },
-      ]);
-      return;
-    }
+  // 4. 移除不需要静音的段（比如误判的）
+  const handleRemoveSegment = useCallback((id: string) => {
+    setSegments((prev) => prev.filter((s) => s.id !== id));
+  }, []);
+
+  // 5. 提交执行
+  const handleSave = useCallback(async () => {
     setIsSaving(true);
     try {
-      const result = await muteAndMix(jobId, ranges, false);
-      const marker: NarrationMarker = {
-        fileName: audioFile.name,
-        sourceUri: audioFile.uri,
-        ranges,
-        updatedAt: Date.now(),
-      };
+      // 只传递最终确认要静音的段
+      const finalRanges = segments.map((s) => ({
+        id: s.id,
+        startMs: s.startMs,
+        endMs: s.endMs,
+      }));
+      const result = await muteAndMix(jobId, finalRanges, true);
+      updateJob(jobId, { status: 'completed', outputUrl: result.outputUrl, ranges: finalRanges });
       Toast.show({
         type: 'success',
         text1: 'Processing complete',
-        text2: `${marker.ranges.length} segment${marker.ranges.length === 1 ? '' : 's'} muted. Final m4a is ready.`,
+        text2: 'Final m4a is ready.',
       });
-      Alert.alert(
-        'Output ready',
-        result.outputUrl,
-        [{ text: 'OK', onPress: () => navigation.goBack() }],
-      );
+      Alert.alert('Success', 'Output saved successfully.', [
+        { text: 'OK', onPress: () => navigation.goBack() },
+      ]);
     } catch (error) {
       Toast.show({
         type: 'error',
@@ -151,90 +122,109 @@ export default function NarrationMarkerScreen(): React.ReactElement {
     } finally {
       setIsSaving(false);
     }
-  }, [audioFile.name, audioFile.uri, jobId, navigation, ranges]);
+  }, [jobId, navigation, segments, updateJob]);
+
+  const formatTime = (seconds: number) => {
+    const m = Math.floor(seconds / 60);
+    const s = Math.floor(seconds % 60);
+    return `${m}:${s.toString().padStart(2, '0')}`;
+  };
 
   const renderHeader = (): React.ReactElement => (
     <View>
-      <AppCard className="mb-3">
-        <Text numberOfLines={1} className="text-sm font-semibold text-text dark:text-dark-text">
+      {/* 播放器 UI */}
+      <AppCard className="mb-4">
+        <Text className="text-center font-bold text-text dark:text-dark-text mb-4" numberOfLines={1}>
           {audioFile.name}
         </Text>
-        <Text className="text-xs text-muted dark:text-dark-muted mt-1">
-          Duration {formatDuration(audioFile.durationMs)} · {ranges.length} segment
-          {ranges.length === 1 ? '' : 's'} · {formatDuration(totalNarrationMs)} marked
+        
+        {/* 进度条 (使用原生 View 模拟，如果需要滑动，建议换用 @react-native-community/slider) */}
+        <View className="flex-row items-center justify-between">
+          <Text className="text-xs text-muted dark:text-dark-muted">{formatTime(progress.position)}</Text>
+          <View className="flex-1 mx-3 h-1.5 bg-border dark:bg-dark-border rounded-full overflow-hidden">
+            <View
+              className="h-full bg-primary dark:bg-primary"
+              style={{ width: `${(progress.position / (progress.duration || 1)) * 100}%` }}
+            />
+          </View>
+          <Text className="text-xs text-muted dark:text-dark-muted">{formatTime(progress.duration)}</Text>
+        </View>
+
+        {/* 播放按钮 */}
+        <View className="items-center mt-4">
+          <Pressable
+            onPress={() => void handlePlayPause()}
+            className="w-16 h-16 bg-primary/10 dark:bg-primary/20 rounded-full items-center justify-center active:opacity-60"
+          >
+            <Ionicons
+              name={playerState.state === State.Playing ? 'pause' : 'play'}
+              size={32}
+              color="#2563EB"
+              style={{ marginLeft: playerState.state === State.Playing ? 0 : 4 }}
+            />
+          </Pressable>
+        </View>
+      </AppCard>
+
+      <View className="bg-warning/10 dark:bg-warning/20 p-3 rounded-xl mb-4">
+        <Text className="text-xs text-text dark:text-dark-text text-center">
+          Auto-detected narration segments are listed below. If a segment is actually singing, swipe to remove it. Confirming will mute all listed segments and add reverb to the vocals.
         </Text>
-      </AppCard>
+      </View>
 
-      <SectionHeader title="Add narration segment" />
-      <AppCard className="mb-3">
-        <View className="flex-row gap-3">
-          <View className="flex-1">
-            <Text className="text-xs text-muted dark:text-dark-muted mb-1">Start (seconds)</Text>
-            <TextInput
-              value={startInput}
-              onChangeText={setStartInput}
-              keyboardType="decimal-pad"
-              placeholder="0.0"
-              placeholderTextColor={isDark ? '#64748B' : '#94A3B8'}
-              className={['border rounded-xl px-3 py-2 text-sm', inputBg].join(' ')}
-            />
-          </View>
-          <View className="flex-1">
-            <Text className="text-xs text-muted dark:text-dark-muted mb-1">End (seconds)</Text>
-            <TextInput
-              value={endInput}
-              onChangeText={setEndInput}
-              keyboardType="decimal-pad"
-              placeholder="0.0"
-              placeholderTextColor={isDark ? '#64748B' : '#94A3B8'}
-              className={['border rounded-xl px-3 py-2 text-sm', inputBg].join(' ')}
-            />
-          </View>
-        </View>
-        <View className="mt-3">
-          <AppButton label="Add segment" onPress={handleAddRange} iconName="add" fullWidth />
-        </View>
-      </AppCard>
-
-      <SectionHeader title="Marked segments" />
+      <SectionHeader title={`Segments to mute (${segments.length})`} />
     </View>
-  );
-
-  const renderEmpty = (): React.ReactElement => (
-    <EmptyState
-      iconName="time-outline"
-      title="No segments yet"
-      description="Enter a start and end time above to mark a narration segment."
-    />
   );
 
   return (
     <SafeAreaView className="flex-1 bg-background dark:bg-dark-bg" edges={['top', 'left', 'right']}>
-      <ScreenHeader title="Mark narration" subtitle="Manual narration segments" onBack={handleBack} />
-      <FlatList<TimeRange>
-        data={ranges}
+      <ScreenHeader title="Review & Confirm" onBack={() => navigation.goBack()} />
+      
+      <FlatList<ReviewSegment>
+        data={segments}
         keyExtractor={(item) => item.id}
-        renderItem={({ item }) => <TimeRangeRow range={item} onRemove={handleRemoveRange} />}
         ListHeaderComponent={renderHeader}
-        ListEmptyComponent={renderEmpty}
-        ListFooterComponent={
-          ranges.length > 0 ? (
-            <View className="pt-4">
-              <AppButton
-                label="Save segments & mix"
-                onPress={() => {
-                  void handleSave();
-                }}
-                iconName="checkmark-circle-outline"
-                fullWidth
-                size="lg"
-              />
+        renderItem={({ item }) => (
+          <View className="flex-row items-center bg-card dark:bg-dark-card border border-border dark:border-dark-border rounded-xl p-3 mb-2">
+            <View className="w-8 h-8 rounded-lg bg-danger/10 items-center justify-center mr-3">
+              <Ionicons name="mic-off-outline" size={16} color="#EF4444" />
             </View>
-          ) : null
+            <View className="flex-1">
+              <Text className="text-sm font-semibold text-text dark:text-dark-text">
+                {formatTime(item.startMs / 1000)} – {formatTime(item.endMs / 1000)}
+              </Text>
+              <Text className="text-xs text-muted dark:text-dark-muted mt-0.5">
+                {item.isAutoDetected ? 'Auto-detected narration' : 'Manual segment'}
+              </Text>
+            </View>
+            <Pressable
+              onPress={() => handleRemoveSegment(item.id)}
+              className="p-2 active:opacity-60"
+            >
+              <Ionicons name="trash-outline" size={20} color="#EF4444" />
+            </Pressable>
+          </View>
+        )}
+        ListEmptyComponent={
+          <Text className="text-sm text-muted text-center mt-8">
+            No segments to mute. The final output will keep all vocals.
+          </Text>
         }
-        contentContainerClassName="px-4 pt-4 pb-8"
+        ListFooterComponent={() => (
+          <View className="pt-6">
+            <AppButton
+              label="Confirm & Generate Final Audio"
+              onPress={() => void handleSave()}
+              iconName="checkmark-done-outline"
+              fullWidth
+              size="lg"
+            />
+          </View>
+        )}
+        contentContainerClassName="px-4 pb-8"
       />
-      <LoadingOverlay visible={isSaving} message="Muting narration and mixing…" />
+      
+      <LoadingOverlay visible={isSaving} message="Applying reverb, mixing and normalizing…" />
     </SafeAreaView>
   );
-}
+      }
