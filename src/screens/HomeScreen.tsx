@@ -1,58 +1,154 @@
-import React, { useCallback, useMemo } from 'react';
-import { FlatList, RefreshControl, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { FlatList, Pressable, RefreshControl, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import Ionicons from 'react-native-vector-icons/Ionicons';
 import type { RootStackParamList } from '@/types/navigation';
-import type { Task } from '@/types/task';
-import { useTasks } from '@/hooks/useTasks';
+import type { LocalJob } from '@/store/useJobStore';
+import { useJobStore } from '@/store/useJobStore';
+import { listJobs } from '@/api/jobs';
 import { useAppTheme } from '@/hooks/useAppTheme';
+import { formatRelativeTime } from '@/utils/format';
 import StatTile from '@/components/StatTile';
 import SectionHeader from '@/components/SectionHeader';
-import TaskListItem from '@/components/TaskListItem';
 import AppButton from '@/components/AppButton';
 import EmptyState from '@/components/EmptyState';
-import ErrorState from '@/components/ErrorState';
+import StatusBadge from '@/components/StatusBadge';
+import ProgressBar from '@/components/ProgressBar';
 
 type HomeNavigation = NativeStackNavigationProp<RootStackParamList>;
+
+const POLL_INTERVAL_MS = 10000;
+
+function toTaskStatus(status: LocalJob['status']): 'pending' | 'processing' | 'completed' | 'failed' {
+  if (status === 'completed') return 'completed';
+  if (status === 'failed') return 'failed';
+  if (status === 'separated') return 'pending';
+  return 'processing';
+}
 
 export default function HomeScreen(): React.ReactElement {
   const navigation = useNavigation<HomeNavigation>();
   const { isDark } = useAppTheme();
-  const { tasks, isLoading, isRefreshing, isError, errorMessage, refresh, refetch, activeCount, completedCount, failedCount } = useTasks();
+  const jobs = useJobStore((state) => state.jobs);
+  const updateJob = useJobStore((state) => state.updateJob);
+  const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  const recentTasks = useMemo<Task[]>(() => tasks.slice(0, 5), [tasks]);
+  const syncOnce = useCallback(async (): Promise<void> => {
+    try {
+      const remoteJobs = await listJobs();
+      for (const remote of remoteJobs) {
+        const local = jobs.find((j) => j.jobId === remote.jobId);
+        if (!local) continue;
+        if (
+          remote.status !== local.status ||
+          remote.outputUrl !== local.outputUrl ||
+          remote.vocalsUrl !== local.vocalsUrl
+        ) {
+          updateJob(remote.jobId, {
+            status: remote.status,
+            vocalsUrl: remote.vocalsUrl,
+            accompanimentUrl: remote.accompanimentUrl,
+            outputUrl: remote.outputUrl,
+            error: remote.error,
+          });
+        }
+      }
+    } catch {
+      // 静默失败，保留本地状态
+    }
+  }, [jobs, updateJob]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void syncOnce();
+      intervalRef.current = setInterval(() => {
+        void syncOnce();
+      }, POLL_INTERVAL_MS);
+      return () => {
+        if (intervalRef.current !== null) {
+          clearInterval(intervalRef.current);
+          intervalRef.current = null;
+        }
+      };
+    }, [syncOnce]),
+  );
+
+  useEffect(() => {
+    return () => {
+      if (intervalRef.current !== null) {
+        clearInterval(intervalRef.current);
+      }
+    };
+  }, []);
+
+  const handleRefresh = useCallback(async (): Promise<void> => {
+    setIsRefreshing(true);
+    await syncOnce();
+    setIsRefreshing(false);
+  }, [syncOnce]);
+
+  const stats = useMemo(() => {
+    let active = 0;
+    let completed = 0;
+    let failed = 0;
+    for (const job of jobs) {
+      if (job.status === 'queued' || job.status === 'separating' || job.status === 'separated' || job.status === 'mixing') active += 1;
+      else if (job.status === 'completed') completed += 1;
+      else if (job.status === 'failed') failed += 1;
+    }
+    return { active, completed, failed };
+  }, [jobs]);
+
+  const recentJobs = useMemo<LocalJob[]>(() => jobs.slice(0, 3), [jobs]);
 
   const handleStartNew = useCallback((): void => {
     navigation.navigate('FilePicker');
   }, [navigation]);
 
-  const handleOpenTask = useCallback(
-    (taskId: string): void => {
-      navigation.navigate('TaskDetail', { taskId });
+  const handleOpenJob = useCallback(
+    (job: LocalJob): void => {
+      if (job.status === 'completed' || job.status === 'failed') {
+        navigation.navigate('TaskDetail', { taskId: job.jobId });
+        return;
+      }
+      if (job.status === 'separated') {
+        const audioFile = {
+          id: job.jobId,
+          uri: job.sourceUri,
+          name: job.fileName,
+          mimeType: null,
+          sizeBytes: null,
+          durationMs: null,
+          source: 'library' as const,
+          addedAt: job.createdAt,
+        };
+        navigation.navigate('NarrationMarker', {
+          audioFile,
+          existingMarker: null,
+          jobId: job.jobId,
+          vocalsUrl: job.vocalsUrl ?? '',
+          accompanimentUrl: job.accompanimentUrl ?? '',
+        });
+      }
     },
     [navigation],
   );
 
   const renderHeader = (): React.ReactElement => (
     <View>
-      <View className="flex-row items-center justify-between mb-4">
-        <View>
-          <Text className="text-2xl font-bold text-text dark:text-dark-text">Audio Processor</Text>
-          <Text className="text-sm text-muted dark:text-dark-muted mt-1">
-            Batch normalize, separate and export audio
-          </Text>
-        </View>
-        <View className="w-11 h-11 rounded-full items-center justify-center bg-primary/10 dark:bg-primary/20">
-          <Ionicons name="musical-notes" size={22} color="#2563EB" />
-        </View>
+      <View className="mb-4 mt-2">
+        <Text className="text-2xl font-bold text-text dark:text-dark-text">Audio Processor</Text>
+        <Text className="text-sm text-muted dark:text-dark-muted mt-1">
+          Batch normalize, separate and export audio
+        </Text>
       </View>
 
       <View className="flex-row gap-3 mb-4">
-        <StatTile label="Active" value={String(activeCount)} iconName="time-outline" tone="primary" />
-        <StatTile label="Completed" value={String(completedCount)} iconName="checkmark-done-outline" tone="success" />
-        <StatTile label="Failed" value={String(failedCount)} iconName="alert-circle-outline" tone="danger" />
+        <StatTile label="Active" value={String(stats.active)} iconName="time-outline" tone="primary" />
+        <StatTile label="Completed" value={String(stats.completed)} iconName="checkmark-done-outline" tone="success" />
+        <StatTile label="Failed" value={String(stats.failed)} iconName="alert-circle-outline" tone="danger" />
       </View>
 
       <AppButton
@@ -63,38 +159,48 @@ export default function HomeScreen(): React.ReactElement {
         size="lg"
       />
 
-      <SectionHeader title="Recent tasks" />
+      {jobs.length > 0 && <SectionHeader title="Recent tasks" />}
     </View>
   );
 
-  const renderEmpty = (): React.ReactElement => {
-    if (isLoading) {
-      return (
-        <View className="items-center justify-center py-12">
-          <Text className="text-sm text-muted dark:text-dark-muted">Loading tasks…</Text>
-        </View>
-      );
-    }
-    if (isError) {
-      return <ErrorState message={errorMessage ?? 'Unable to load tasks.'} onRetry={refetch} />;
-    }
-    return (
-      <EmptyState
-        iconName="musical-notes-outline"
-        title="No tasks yet"
-        description="Start a new batch to normalize loudness and process your audio files."
-        actionLabel="Start new batch"
-        onActionPress={handleStartNew}
-      />
-    );
-  };
+  const renderEmpty = (): React.ReactElement => (
+    <EmptyState
+      iconName="musical-notes-outline"
+      title="No tasks yet"
+      description="Start a new batch to normalize loudness and process your audio files."
+      actionLabel="Start new batch"
+      onActionPress={handleStartNew}
+    />
+  );
 
   return (
     <SafeAreaView className="flex-1 bg-background dark:bg-dark-bg" edges={['top', 'left', 'right']}>
-      <FlatList<Task>
-        data={recentTasks}
-        keyExtractor={(item) => item.id}
-        renderItem={({ item }) => <TaskListItem task={item} onPress={handleOpenTask} />}
+      <FlatList<LocalJob>
+        data={recentJobs}
+        keyExtractor={(item) => item.jobId}
+        renderItem={({ item }) => (
+          <Pressable
+            onPress={() => handleOpenJob(item)}
+            className="bg-card dark:bg-dark-card rounded-2xl border border-border dark:border-dark-border p-4 mb-3 active:opacity-80"
+          >
+            <View className="flex-row items-start justify-between mb-2">
+              <View className="flex-1 mr-2">
+                <Text numberOfLines={1} className="text-base font-semibold text-text dark:text-dark-text">
+                  {item.fileName}
+                </Text>
+                <Text className="text-xs text-muted dark:text-dark-muted mt-1">
+                  {formatRelativeTime(item.createdAt)}
+                </Text>
+              </View>
+              <StatusBadge status={toTaskStatus(item.status)} />
+            </View>
+            <ProgressBar
+              percent={item.status === 'completed' ? 100 : item.status === 'failed' ? 100 : 50}
+              height="sm"
+              tone={item.status === 'failed' ? 'danger' : item.status === 'completed' ? 'success' : 'primary'}
+            />
+          </Pressable>
+        )}
         ListHeaderComponent={renderHeader}
         ListEmptyComponent={renderEmpty}
         contentContainerClassName="px-4 pb-8"
@@ -102,7 +208,7 @@ export default function HomeScreen(): React.ReactElement {
           <RefreshControl
             refreshing={isRefreshing}
             onRefresh={() => {
-              void refresh();
+              void handleRefresh();
             }}
             tintColor={isDark ? '#F1F5F9' : '#2563EB'}
             colors={['#2563EB']}
@@ -112,4 +218,4 @@ export default function HomeScreen(): React.ReactElement {
       />
     </SafeAreaView>
   );
-}
+      }
