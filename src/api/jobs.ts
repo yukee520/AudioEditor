@@ -33,12 +33,8 @@ interface JobsListResponse {
 }
 
 function absoluteUrl(path: string | null): string | null {
-  if (!path) {
-    return null;
-  }
-  if (path.startsWith('http')) {
-    return path;
-  }
+  if (!path) return null;
+  if (path.startsWith('http')) return path;
   const base = apiClient.defaults.baseURL ?? '';
   return `${base}${path.startsWith('/') ? path : `/${path}`}`;
 }
