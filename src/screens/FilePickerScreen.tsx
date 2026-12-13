@@ -3,10 +3,13 @@ import { Alert, FlatList, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import type { RootStackParamList } from '@/types/navigation';
+import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
+import type { CompositeNavigationProp } from '@react-navigation/native';
+import type { RootStackParamList, TabParamList } from '@/types/navigation';
 import type { AudioFile } from '@/types/audio';
 import { useAudioPicker } from '@/hooks/useAudioPicker';
 import { separateAudio } from '@/api/tasks';
+import { useJobStore } from '@/store/useJobStore';
 import { getErrorMessage } from '@/utils/error';
 import { formatBytes, formatDuration } from '@/utils/format';
 import ScreenHeader from '@/components/ScreenHeader';
@@ -16,11 +19,15 @@ import EmptyState from '@/components/EmptyState';
 import AudioFileListItem from '@/components/AudioFileListItem';
 import LoadingOverlay from '@/components/LoadingOverlay';
 
-type FilePickerNavigation = NativeStackNavigationProp<RootStackParamList, 'FilePicker'>;
+type FilePickerNavigation = CompositeNavigationProp<
+  NativeStackNavigationProp<RootStackParamList, 'FilePicker'>,
+  BottomTabNavigationProp<TabParamList>
+>;
 
 export default function FilePickerScreen(): React.ReactElement {
   const navigation = useNavigation<FilePickerNavigation>();
   const { isPicking, pickAudioFiles } = useAudioPicker();
+  const upsertJob = useJobStore((state) => state.upsertJob);
   const [selected, setSelected] = useState<AudioFile | null>(null);
   const [isUploading, setIsUploading] = useState<boolean>(false);
 
@@ -42,19 +49,28 @@ export default function FilePickerScreen(): React.ReactElement {
     setIsUploading(true);
     try {
       const result = await separateAudio(selected.uri, selected.name, selected.mimeType);
-      navigation.navigate('NarrationMarker', {
-        audioFile: selected,
-        existingMarker: null,
+      const now = Date.now();
+      upsertJob({
         jobId: result.jobId,
+        fileName: selected.name,
+        sourceUri: selected.uri,
+        status: 'separated',
         vocalsUrl: result.vocalsUrl,
         accompanimentUrl: result.accompanimentUrl,
+        outputUrl: null,
+        error: null,
+        ranges: [],
+        createdAt: now,
+        updatedAt: now,
       });
+      setSelected(null);
+      navigation.navigate('Tabs', { screen: 'Tasks' });
     } catch (error) {
       Alert.alert('Upload failed', getErrorMessage(error));
     } finally {
       setIsUploading(false);
     }
-  }, [navigation, selected]);
+  }, [navigation, selected, upsertJob]);
 
   const handleBack = useCallback((): void => {
     navigation.goBack();
@@ -69,7 +85,7 @@ export default function FilePickerScreen(): React.ReactElement {
         <Text className="text-xs text-muted dark:text-dark-muted mt-1 leading-5">
           1. Pick one audio file from your device.{'\n'}
           2. Upload it to the backend for stem separation.{'\n'}
-          3. Mark narration segments in the next screen.
+          3. The task appears in the Tasks tab. Open it to mark narration.
         </Text>
       </AppCard>
       <AppButton
