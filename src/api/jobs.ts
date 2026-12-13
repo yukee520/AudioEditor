@@ -1,11 +1,19 @@
 import { apiClient } from '@/api/client';
 
-export type RemoteJobStatus = 'separating' | 'separated' | 'mixing' | 'completed' | 'failed';
+export type RemoteJobStatus =
+  | 'queued'
+  | 'separating'
+  | 'separated'
+  | 'mixing'
+  | 'completed'
+  | 'failed';
 
 export interface RemoteJob {
   jobId: string;
   fileName: string | null;
   status: RemoteJobStatus;
+  vocalsUrl: string | null;
+  accompanimentUrl: string | null;
   outputUrl: string | null;
   error: string | null;
   createdAt: number | null;
@@ -30,6 +38,8 @@ function absoluteUrl(path: string | null): string | null {
 function normalizeJob(job: RemoteJob): RemoteJob {
   return {
     ...job,
+    vocalsUrl: absoluteUrl(job.vocalsUrl),
+    accompanimentUrl: absoluteUrl(job.accompanimentUrl),
     outputUrl: absoluteUrl(job.outputUrl),
   };
 }
