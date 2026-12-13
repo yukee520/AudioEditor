@@ -3,10 +3,17 @@ import { apiClient } from '@/api/client';
 export type RemoteJobStatus =
   | 'queued'
   | 'separating'
-  | 'separated'
+  | 'suppressing_breath'
+  | 'detecting_speech'
+  | 'review_ready'
   | 'mixing'
   | 'completed'
   | 'failed';
+
+export interface AutoSpeechRange {
+  startMs: number;
+  endMs: number;
+}
 
 export interface RemoteJob {
   jobId: string;
@@ -15,6 +22,7 @@ export interface RemoteJob {
   vocalsUrl: string | null;
   accompanimentUrl: string | null;
   outputUrl: string | null;
+  autoSpeechRanges: AutoSpeechRange[];
   error: string | null;
   createdAt: number | null;
   updatedAt: number | null;
@@ -41,15 +49,11 @@ function normalizeJob(job: RemoteJob): RemoteJob {
     vocalsUrl: absoluteUrl(job.vocalsUrl),
     accompanimentUrl: absoluteUrl(job.accompanimentUrl),
     outputUrl: absoluteUrl(job.outputUrl),
+    autoSpeechRanges: job.autoSpeechRanges ?? [],
   };
 }
 
 export async function listJobs(): Promise<RemoteJob[]> {
   const response = await apiClient.get<JobsListResponse>('/api/jobs');
   return response.data.tasks.map(normalizeJob);
-}
-
-export async function getJob(jobId: string): Promise<RemoteJob> {
-  const response = await apiClient.get<RemoteJob>(`/api/jobs/${jobId}`);
-  return normalizeJob(response.data);
 }
