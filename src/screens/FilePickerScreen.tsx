@@ -33,19 +33,11 @@ export default function FilePickerScreen(): React.ReactElement {
 
   const handlePick = useCallback(async (): Promise<void> => {
     const picked = await pickAudioFiles();
-    if (picked.length > 0) {
-      setSelected(picked[0] ?? null);
-    }
+    if (picked.length > 0) setSelected(picked[0] ?? null);
   }, [pickAudioFiles]);
 
-  const handleRemove = useCallback((): void => {
-    setSelected(null);
-  }, []);
-
   const handleUpload = useCallback(async (): Promise<void> => {
-    if (!selected) {
-      return;
-    }
+    if (!selected) return;
     setIsUploading(true);
     try {
       const result = await separateAudio(selected.uri, selected.name, selected.mimeType);
@@ -58,6 +50,7 @@ export default function FilePickerScreen(): React.ReactElement {
         vocalsUrl: null,
         accompanimentUrl: null,
         outputUrl: null,
+        autoSpeechRanges: [],
         error: null,
         ranges: [],
         createdAt: now,
@@ -72,100 +65,59 @@ export default function FilePickerScreen(): React.ReactElement {
     }
   }, [navigation, selected, upsertJob]);
 
-  const handleBack = useCallback((): void => {
-    navigation.goBack();
-  }, [navigation]);
-
-  const renderHeader = (): React.ReactElement => (
-    <View>
-      <AppCard className="mb-3">
-        <Text className="text-sm font-semibold text-text dark:text-dark-text">
-          How it works
-        </Text>
-        <Text className="text-xs text-muted dark:text-dark-muted mt-1 leading-5">
-          1. Pick one audio file from your device.{'\n'}
-          2. Upload it to the backend for stem separation.{'\n'}
-          3. The task appears in the Tasks tab. Open it to mark narration.
-        </Text>
-      </AppCard>
-      <AppButton
-        label={selected ? 'Pick a different file' : 'Pick audio file'}
-        onPress={() => {
-          void handlePick();
-        }}
-        iconName="folder-open-outline"
-        variant="secondary"
-        fullWidth
-      />
-      <View className="mt-4">
-        <Text className="text-sm font-semibold uppercase tracking-wide text-muted dark:text-dark-muted">
-          Selected file
-        </Text>
-      </View>
-    </View>
-  );
-
-  const renderEmpty = (): React.ReactElement => (
-    <EmptyState
-      iconName="musical-notes-outline"
-      title="No file selected"
-      description="Pick an audio file to upload and process."
-      actionLabel="Pick audio file"
-      onActionPress={() => {
-        void handlePick();
-      }}
-    />
-  );
-
-  const renderFooter = (): React.ReactElement | null => {
-    if (!selected) {
-      return null;
-    }
-    return (
-      <View className="pt-4">
-        <AppCard className="mb-3">
-          <Text className="text-xs text-muted dark:text-dark-muted">File size</Text>
-          <Text className="text-sm font-medium text-text dark:text-dark-text mt-0.5">
-            {formatBytes(selected.sizeBytes)}
-          </Text>
-          <Text className="text-xs text-muted dark:text-dark-muted mt-2">Duration</Text>
-          <Text className="text-sm font-medium text-text dark:text-dark-text mt-0.5">
-            {formatDuration(selected.durationMs)}
-          </Text>
-        </AppCard>
-        <AppButton
-          label="Upload & separate"
-          onPress={() => {
-            void handleUpload();
-          }}
-          iconName="cloud-upload-outline"
-          fullWidth
-          size="lg"
-        />
-      </View>
-    );
-  };
-
   return (
     <SafeAreaView className="flex-1 bg-background dark:bg-dark-bg" edges={['top', 'left', 'right']}>
-      <ScreenHeader
-        title="Select audio"
-        subtitle="Upload one file to the backend"
-        onBack={handleBack}
-      />
+      <ScreenHeader title="Select audio" subtitle="Upload to begin separation" onBack={() => navigation.goBack()} />
       <FlatList<AudioFile>
         data={selected ? [selected] : []}
         keyExtractor={(item) => item.id}
-        renderItem={({ item }) => <AudioFileListItem file={item} onRemove={handleRemove} />}
-        ListHeaderComponent={renderHeader}
-        ListEmptyComponent={renderEmpty}
-        ListFooterComponent={renderFooter}
+        renderItem={({ item }) => <AudioFileListItem file={item} onRemove={() => setSelected(null)} />}
+        ListHeaderComponent={
+          <View>
+            <AppCard className="mb-3">
+              <Text className="text-sm font-semibold text-text dark:text-dark-text">Pipeline</Text>
+              <Text className="text-xs text-muted dark:text-dark-muted mt-1 leading-5">
+                1. Upload file.{'\n'}
+                2. Separate stems & suppress breath.{'\n'}
+                3. Detect narration segments.{'\n'}
+                4. Review, mix & normalize.
+              </Text>
+            </AppCard>
+            <AppButton
+              label={selected ? 'Pick a different file' : 'Pick audio file'}
+              onPress={() => void handlePick()}
+              iconName="folder-open-outline"
+              variant="secondary"
+              fullWidth
+            />
+            <Text className="text-sm font-semibold uppercase tracking-wide text-muted dark:text-dark-muted mt-4">Selected file</Text>
+          </View>
+        }
+        ListEmptyComponent={
+          <EmptyState
+            iconName="musical-notes-outline"
+            title="No file selected"
+            description="Pick an audio file to upload."
+            actionLabel="Pick audio file"
+            onActionPress={() => void handlePick()}
+          />
+        }
+        ListFooterComponent={
+          selected ? (
+            <View className="pt-4">
+              <AppCard className="mb-3">
+                <Text className="text-xs text-muted dark:text-dark-muted">Size</Text>
+                <Text className="text-sm font-medium text-text dark:text-dark-text">{formatBytes(selected.sizeBytes)}</Text>
+                <Text className="text-xs text-muted dark:text-dark-muted mt-2">Duration</Text>
+                <Text className="text-sm font-medium text-text dark:text-dark-text">{formatDuration(selected.durationMs)}</Text>
+              </AppCard>
+              <AppButton label="Upload" onPress={() => void handleUpload()} iconName="cloud-upload-outline" fullWidth size="lg" />
+            </View>
+          ) : null
+        }
         contentContainerClassName="px-4 pt-4 pb-8"
       />
-      <LoadingOverlay
-        visible={isPicking || isUploading}
-        message={isUploading ? 'Uploading audio file…' : 'Opening picker…'}
-      />
+      <LoadingOverlay visible={isPicking || isUploading} message={isUploading ? 'Uploading…' : 'Opening picker…'} />
     </SafeAreaView>
   );
       }
