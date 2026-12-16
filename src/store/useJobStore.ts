@@ -1,13 +1,14 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import type { RemoteJobStatus, AutoSpeechRange } from '@/api/jobs';
+import type { RemoteJobStatus, AutoSpeechRange, JobMode } from '@/api/jobs';
 import type { TimeRange } from '@/types/narration';
 
 export interface LocalJob {
   jobId: string;
   fileName: string;
   sourceUri: string;
+  mode: JobMode;
   status: RemoteJobStatus;
   vocalsUrl: string | null;
   accompanimentUrl: string | null;
@@ -33,22 +34,16 @@ export const useJobStore = create<JobState>()(
   persist(
     (set, get) => ({
       jobs: [],
-      upsertJob: (job) => {
-        set((state) => {
-          const idx = state.jobs.findIndex((j) => j.jobId === job.jobId);
-          if (idx === -1) return { jobs: [job, ...state.jobs] };
-          const next = [...state.jobs];
-          next[idx] = { ...next[idx], ...job, updatedAt: Date.now() };
-          return { jobs: next };
-        });
-      },
-      updateJob: (jobId, patch) => {
-        set((state) => ({
-          jobs: state.jobs.map((j) =>
-            j.jobId === jobId ? { ...j, ...patch, updatedAt: Date.now() } : j,
-          ),
-        }));
-      },
+      upsertJob: (job) => set((s) => {
+        const idx = s.jobs.findIndex((j) => j.jobId === job.jobId);
+        if (idx === -1) return { jobs: [job, ...s.jobs] };
+        const next = [...s.jobs];
+        next[idx] = { ...next[idx], ...job, updatedAt: Date.now() };
+        return { jobs: next };
+      }),
+      updateJob: (jobId, patch) => set((s) => ({
+        jobs: s.jobs.map((j) => (j.jobId === jobId ? { ...j, ...patch, updatedAt: Date.now() } : j)),
+      })),
       removeJob: (jobId) => set((s) => ({ jobs: s.jobs.filter((j) => j.jobId !== jobId) })),
       clearJobs: () => set({ jobs: [] }),
       getJob: (jobId) => get().jobs.find((j) => j.jobId === jobId),
