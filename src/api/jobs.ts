@@ -21,6 +21,7 @@ export interface RemoteJob {
   status: RemoteJobStatus;
   vocalsUrl: string | null;
   accompanimentUrl: string | null;
+  fullMixUrl: string | null;
   outputUrl: string | null;
   autoSpeechRanges: AutoSpeechRange[];
   error: string | null;
@@ -44,6 +45,7 @@ function normalizeJob(job: RemoteJob): RemoteJob {
     ...job,
     vocalsUrl: absoluteUrl(job.vocalsUrl),
     accompanimentUrl: absoluteUrl(job.accompanimentUrl),
+    fullMixUrl: absoluteUrl(job.fullMixUrl),
     outputUrl: absoluteUrl(job.outputUrl),
     autoSpeechRanges: job.autoSpeechRanges ?? [],
   };
