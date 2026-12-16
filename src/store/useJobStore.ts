@@ -11,6 +11,7 @@ export interface LocalJob {
   status: RemoteJobStatus;
   vocalsUrl: string | null;
   accompanimentUrl: string | null;
+  fullMixUrl: string | null;
   outputUrl: string | null;
   autoSpeechRanges: AutoSpeechRange[];
   error: string | null;
@@ -32,32 +33,30 @@ export const useJobStore = create<JobState>()(
   persist(
     (set, get) => ({
       jobs: [],
-      upsertJob: (job: LocalJob): void => {
+      upsertJob: (job) => {
         set((state) => {
-          const index = state.jobs.findIndex((j) => j.jobId === job.jobId);
-          if (index === -1) return { jobs: [job, ...state.jobs] };
+          const idx = state.jobs.findIndex((j) => j.jobId === job.jobId);
+          if (idx === -1) return { jobs: [job, ...state.jobs] };
           const next = [...state.jobs];
-          next[index] = { ...next[index], ...job, updatedAt: Date.now() };
+          next[idx] = { ...next[idx], ...job, updatedAt: Date.now() };
           return { jobs: next };
         });
       },
-      updateJob: (jobId: string, patch: Partial<LocalJob>): void => {
+      updateJob: (jobId, patch) => {
         set((state) => ({
-          jobs: state.jobs.map((job) =>
-            job.jobId === jobId ? { ...job, ...patch, updatedAt: Date.now() } : job,
+          jobs: state.jobs.map((j) =>
+            j.jobId === jobId ? { ...j, ...patch, updatedAt: Date.now() } : j,
           ),
         }));
       },
-      removeJob: (jobId: string): void => {
-        set((state) => ({ jobs: state.jobs.filter((job) => job.jobId !== jobId) }));
-      },
-      clearJobs: (): void => set({ jobs: [] }),
-      getJob: (jobId: string): LocalJob | undefined => get().jobs.find((job) => job.jobId === jobId),
+      removeJob: (jobId) => set((s) => ({ jobs: s.jobs.filter((j) => j.jobId !== jobId) })),
+      clearJobs: () => set({ jobs: [] }),
+      getJob: (jobId) => get().jobs.find((j) => j.jobId === jobId),
     }),
     {
       name: 'job-store',
       storage: createJSONStorage(() => AsyncStorage),
-      partialize: (state) => ({ jobs: state.jobs }),
+      partialize: (s) => ({ jobs: s.jobs }),
     },
   ),
 );
