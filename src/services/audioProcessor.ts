@@ -1,5 +1,5 @@
-import { Video } from 'react-native-compressor';
 import RNFS from 'react-native-fs';
+import { extractAudioFromVideo, type ExtractResult } from '@/services/videoAudioExtractor';
 
 export interface CompressResult {
   outputUri: string;
@@ -7,54 +7,49 @@ export interface CompressResult {
   error: string | null;
 }
 
-function stripFileScheme(uri: string): string {
-  return uri.startsWith('file://') ? uri.replace('file://', '') : uri;
-}
-
 /**
- * 视频压缩到较小体积，供上传到 Space 做进一步处理。
- * 注意：这里输出的仍是视频文件（含视频轨），
- * Space 端会用 FFmpeg -vn 抽取音轨。
+ * 视频 → 音频（无损搬运 AAC 音轨）
+ * 输出 .m4a 文件，供上传到 Space。
  */
-export async function compressVideoForUpload(
+export async function extractAudioForUpload(
   inputUri: string,
   jobId: string,
 ): Promise<CompressResult> {
-  const input = stripFileScheme(inputUri);
   const dir = `${RNFS.DocumentDirectoryPath}/upload`;
   if (!(await RNFS.exists(dir))) {
     await RNFS.mkdir(dir);
   }
-  const outPath = `${dir}/${jobId}_compressed.mp4`;
+  const outPath = `${dir}/${jobId}_upload.m4a`;
 
-  try {
-    const result = await Video.compress(
-      input,
-      {
-        compressionMethod: 'auto',
-        minimumFileSizeForCompression: 1024 * 1024,
-      },
-      (progress: number) => {
-        console.log('compress progress', Math.round(progress * 100));
-      },
-    );
-    return { outputUri: `file://${result}`, success: true, error: null };
-  } catch (e) {
-    return {
-      outputUri: '',
-      success: false,
-      error: e instanceof Error ? e.message : String(e),
-    };
+  const result: ExtractResult = await extractAudioFromVideo(inputUri, outPath);
+  if (!result.success) {
+    return { outputUri: '', success: false, error: result.error };
   }
+  return { outputUri: result.outputUri, success: true, error: null };
 }
 
-export async function cleanupJobDir(jobId: string): Promise<void> {
+export async function downloadStem(
+  url: string,
+  jobId: string,
+  stemName: 'vocals' | 'accompaniment',
+): Promise<string> {
   const dir = `${RNFS.DocumentDirectoryPath}/job_${jobId}`;
-  try {
-    if (await RNFS.exists(dir)) {
-      await RNFS.unlink(dir);
-    }
-  } catch {
-    // ignore
+  if (!(await RNFS.exists(dir))) {
+    await RNFS.mkdir(dir);
   }
+  const outPath = `${dir}/${stemName}.wav`;
+  const res = await RNFS.downloadFile({ fromUrl: url, toFile: outPath }).promise;
+  if (res.statusCode >= 200 && res.statusCode < 300) {
+    return `file://${outPath}`;
+  }
+  throw new Error(`Failed to download ${stemName}: HTTP ${res.statusCode}`);
+}
+
+export function cleanupJobDir(jobId: string): void {
+  const dir = `${RNFS.DocumentDirectoryPath}/job_${jobId}`;
+  RNFS.exists(dir)
+    .then((exists) => {
+      if (exists) RNFS.unlink(dir).catch(() => {});
+    })
+    .catch(() => {});
 }
