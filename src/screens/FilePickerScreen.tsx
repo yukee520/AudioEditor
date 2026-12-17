@@ -11,8 +11,10 @@ import type { JobMode } from '@/api/jobs';
 import { useAudioPicker } from '@/hooks/useAudioPicker';
 import { separateAudio } from '@/api/tasks';
 import { useJobStore } from '@/store/useJobStore';
+import { extractAudioForUpload, downloadStem, processVoiceLocally } from '@/services/audioProcessor';
 import { getErrorMessage } from '@/utils/error';
 import { formatBytes, formatDuration } from '@/utils/format';
+import { generateId } from '@/utils/id';
 import ScreenHeader from '@/components/ScreenHeader';
 import AppButton from '@/components/AppButton';
 import AppCard from '@/components/AppCard';
@@ -37,27 +39,75 @@ export default function FilePickerScreen(): React.ReactElement {
   const upsertJob = useJobStore((s) => s.upsertJob);
   const [selected, setSelected] = useState<AudioFile | null>(null);
   const [mode, setMode] = useState<JobMode>('song');
-  const [isUploading, setIsUploading] = useState(false);
+  const [isWorking, setIsWorking] = useState(false);
+  const [stage, setStage] = useState('');
 
   const handlePick = useCallback(async () => {
     const picked = await pickAudioFiles();
     if (picked.length > 0) setSelected(picked[0] ?? null);
   }, [pickAudioFiles]);
 
-  const handleUpload = useCallback(async () => {
+  const handleProcess = useCallback(async () => {
     if (!selected) return;
-    setIsUploading(true);
+    setIsWorking(true);
+    const localId = generateId('job');
+    const now = Date.now();
+
     try {
-      const result = await separateAudio(selected.uri, selected.name, selected.mimeType, mode);
-      const now = Date.now();
+      if (mode === 'voice') {
+        setStage('Processing voice locally…');
+        const result = await processVoiceLocally(selected.uri, localId);
+        if (!result.success) {
+          throw new Error(result.error ?? 'Local voice processing failed');
+        }
+        upsertJob({
+          jobId: localId,
+          fileName: selected.name,
+          sourceUri: selected.uri,
+          mode: 'voice',
+          status: 'completed',
+          vocalsUrl: null,
+          accompanimentUrl: null,
+          fullMixUrl: null,
+          outputUrl: result.outputPath,
+          autoSpeechRanges: [],
+          error: null,
+          ranges: [],
+          createdAt: now,
+          updatedAt: now,
+        });
+        setSelected(null);
+        navigation.navigate('Tabs', { screen: 'Reports' });
+        return;
+      }
+
+      setStage('Extracting audio locally…');
+      const extracted = await extractAudioForUpload(selected.uri, localId);
+      if (!extracted.success) {
+        throw new Error(`Audio extraction failed: ${extracted.error ?? 'unknown'}`);
+      }
+
+      setStage('Uploading to backend…');
+      const upload = await separateAudio(extracted.outputPath, `${localId}.m4a`, 'audio/mp4', mode);
+
+      setStage('Waiting for separation…');
+      const remote = await waitForSeparation(upload.jobId);
+      if (!remote.vocalsUrl || !remote.accompanimentUrl) {
+        throw new Error(remote.error ?? 'Backend did not return stems');
+      }
+
+      setStage('Downloading stems…');
+      const vocalsLocal = await downloadStem(remote.vocalsUrl, upload.jobId, 'vocals');
+      const accLocal = await downloadStem(remote.accompanimentUrl, upload.jobId, 'accompaniment');
+
       upsertJob({
-        jobId: result.jobId,
+        jobId: upload.jobId,
         fileName: selected.name,
         sourceUri: selected.uri,
-        mode,
-        status: 'queued',
-        vocalsUrl: null,
-        accompanimentUrl: null,
+        mode: 'song',
+        status: 'review_ready',
+        vocalsUrl: vocalsLocal,
+        accompanimentUrl: accLocal,
         fullMixUrl: null,
         outputUrl: null,
         autoSpeechRanges: [],
@@ -69,9 +119,10 @@ export default function FilePickerScreen(): React.ReactElement {
       setSelected(null);
       navigation.navigate('Tabs', { screen: 'Tasks' });
     } catch (error) {
-      Alert.alert('Upload failed', getErrorMessage(error));
+      Alert.alert('Processing failed', getErrorMessage(error));
     } finally {
-      setIsUploading(false);
+      setStage('');
+      setIsWorking(false);
     }
   }, [mode, navigation, selected, upsertJob]);
 
@@ -88,8 +139,8 @@ export default function FilePickerScreen(): React.ReactElement {
               <Text className="text-sm font-semibold text-text dark:text-dark-text">Processing mode</Text>
               <Text className="text-xs text-muted dark:text-dark-muted mt-1 mb-2">
                 {mode === 'song'
-                  ? 'Separate stems, suppress breath, review narration, add reverb, normalize.'
-                  : 'Normalize voice, denoise and add subtle room tone for reading.'}
+                  ? 'Local audio extract → backend separation → download stems → review & local mix.'
+                  : 'Full local voice processing: denoise, compress, subtle reverb, loudness -16 LUFS.'}
               </Text>
               <SegmentedControl<JobMode> options={MODE_OPTIONS} value={mode} onChange={setMode} />
             </AppCard>
@@ -107,7 +158,7 @@ export default function FilePickerScreen(): React.ReactElement {
           <EmptyState
             iconName="musical-notes-outline"
             title="No media selected"
-            description="Pick an audio or video file to upload."
+            description="Pick an audio or video file."
             actionLabel="Pick file"
             onActionPress={() => void handlePick()}
           />
@@ -121,13 +172,47 @@ export default function FilePickerScreen(): React.ReactElement {
                 <Text className="text-xs text-muted dark:text-dark-muted mt-2">Duration</Text>
                 <Text className="text-sm font-medium text-text dark:text-dark-text">{formatDuration(selected.durationMs)}</Text>
               </AppCard>
-              <AppButton label="Upload" onPress={() => void handleUpload()} iconName="cloud-upload-outline" fullWidth size="lg" />
+              <AppButton label="Process" onPress={() => void handleProcess()} iconName="play-circle-outline" fullWidth size="lg" />
             </View>
           ) : null
         }
         renderItem={({ item }) => <AudioFileListItem file={item} onRemove={() => setSelected(null)} />}
       />
-      <LoadingOverlay visible={isPicking || isUploading} message={isUploading ? 'Uploading…' : 'Opening picker…'} />
+      <LoadingOverlay visible={isPicking || isWorking} message={stage || 'Opening picker…'} />
     </SafeAreaView>
   );
-        }
+}
+
+interface RemoteJobLite {
+  jobId: string;
+  status: string;
+  vocalsUrl: string | null;
+  accompanimentUrl: string | null;
+  error: string | null;
+}
+
+async function waitForSeparation(jobId: string): Promise<RemoteJobLite> {
+  const base = 'https://yukeemc-audio-processor-backend.hf.space';
+  for (let i = 0; i < 60; i++) {
+    await new Promise((r) => setTimeout(r, 10000));
+    try {
+      const res = await fetch(`${base}/api/jobs`);
+      const json = (await res.json()) as { tasks: RemoteJobLite[] };
+      const found = json.tasks.find((t) => t.jobId === jobId);
+      if (!found) continue;
+      if (found.status === 'separated' && found.vocalsUrl && found.accompanimentUrl) {
+        return {
+          ...found,
+          vocalsUrl: found.vocalsUrl.startsWith('http') ? found.vocalsUrl : `${base}${found.vocalsUrl}`,
+          accompanimentUrl: found.accompanimentUrl.startsWith('http') ? found.accompanimentUrl : `${base}${found.accompanimentUrl}`,
+        };
+      }
+      if (found.status === 'failed') {
+        return found;
+      }
+    } catch {
+      // 网络抖动，继续轮询
+    }
+  }
+  return { jobId, status: 'failed', vocalsUrl: null, accompanimentUrl: null, error: 'Timed out waiting for separation' };
+    }
