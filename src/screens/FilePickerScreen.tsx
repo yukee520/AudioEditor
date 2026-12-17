@@ -7,11 +7,10 @@ import type { BottomTabNavigationProp } from '@react-navigation/bottom-tabs';
 import type { CompositeNavigationProp } from '@react-navigation/native';
 import type { RootStackParamList, TabParamList } from '@/types/navigation';
 import type { AudioFile } from '@/types/audio';
-import type { JobMode } from '@/api/jobs';
 import { useAudioPicker } from '@/hooks/useAudioPicker';
-import { separateAudio } from '@/api/tasks';
 import { useJobStore } from '@/store/useJobStore';
-import { extractAudioForUpload, downloadStem } from '@/services/audioProcessor';
+import { extractAudioForUpload } from '@/services/audioProcessor';
+import { startUploadJob } from '@/services/uploadService';
 import { getErrorMessage } from '@/utils/error';
 import { formatBytes, formatDuration } from '@/utils/format';
 import { generateId } from '@/utils/id';
@@ -27,53 +26,68 @@ type FilePickerNavigation = CompositeNavigationProp<
   BottomTabNavigationProp<TabParamList>
 >;
 
+interface ExtractedInfo {
+  uri: string;
+  sizeBytes: number;
+  fileName: string;
+}
+
 export default function FilePickerScreen(): React.ReactElement {
   const navigation = useNavigation<FilePickerNavigation>();
   const { isPicking, pickAudioFiles } = useAudioPicker();
   const upsertJob = useJobStore((s) => s.upsertJob);
   const [selected, setSelected] = useState<AudioFile | null>(null);
-  const [isWorking, setIsWorking] = useState(false);
-  const [stage, setStage] = useState('');
+  const [extracted, setExtracted] = useState<ExtractedInfo | null>(null);
+  const [isExtracting, setIsExtracting] = useState(false);
+  const [isStarting, setIsStarting] = useState(false);
 
   const handlePick = useCallback(async () => {
     const picked = await pickAudioFiles();
-    if (picked.length > 0) setSelected(picked[0] ?? null);
+    if (picked.length > 0) {
+      setSelected(picked[0] ?? null);
+      setExtracted(null);
+    }
   }, [pickAudioFiles]);
 
-  const handleProcess = useCallback(async () => {
+  const handleConvert = useCallback(async () => {
     if (!selected) return;
-    setIsWorking(true);
-    const localId = generateId('job');
-    const now = Date.now();
-
+    setIsExtracting(true);
     try {
-      setStage('Extracting audio from video…');
-      const extracted = await extractAudioForUpload(selected.uri, localId);
-      if (!extracted.success) {
-        throw new Error(`Audio extraction failed: ${extracted.error ?? 'unknown'}`);
+      const localId = generateId('job');
+      const result = await extractAudioForUpload(selected.uri, localId);
+      if (!result.success) {
+        throw new Error(result.error ?? 'Conversion failed');
       }
+      const RNFS = require('react-native-fs');
+      const stat = await RNFS.stat(result.outputUri.replace('file://', ''));
+      setExtracted({
+        uri: result.outputUri,
+        sizeBytes: Number(stat.size),
+        fileName: `${localId}.m4a`,
+      });
+    } catch (e) {
+      Alert.alert('Conversion failed', getErrorMessage(e));
+    } finally {
+      setIsExtracting(false);
+    }
+  }, [selected]);
 
-      setStage('Uploading to backend…');
-      const upload = await separateAudio(extracted.outputUri, `${localId}.m4a`, 'audio/mp4', 'song');
-
-      setStage('Waiting for separation…');
-      const remote = await waitForSeparation(upload.jobId);
-      if (!remote.vocalsUrl || !remote.accompanimentUrl) {
-        throw new Error(remote.error ?? 'Backend did not return stems');
-      }
-
-      setStage('Downloading stems…');
-      const vocalsLocal = await downloadStem(remote.vocalsUrl, upload.jobId, 'vocals');
-      const accLocal = await downloadStem(remote.accompanimentUrl, upload.jobId, 'accompaniment');
+  const handleUpload = useCallback(async () => {
+    if (!selected || !extracted) return;
+    setIsStarting(true);
+    try {
+      const jobId = generateId('job');
+      const now = Date.now();
+      await startUploadJob(jobId, extracted.uri.replace('file://', ''), extracted.fileName);
 
       upsertJob({
-        jobId: upload.jobId,
+        jobId,
         fileName: selected.name,
         sourceUri: selected.uri,
         mode: 'song',
-        status: 'review_ready',
-        vocalsUrl: vocalsLocal,
-        accompanimentUrl: accLocal,
+        status: 'separating',
+        vocalsUrl: null,
+        accompanimentUrl: null,
         fullMixUrl: null,
         outputUrl: null,
         autoSpeechRanges: [],
@@ -82,15 +96,16 @@ export default function FilePickerScreen(): React.ReactElement {
         createdAt: now,
         updatedAt: now,
       });
+
       setSelected(null);
+      setExtracted(null);
       navigation.navigate('Tabs', { screen: 'Tasks' });
-    } catch (error) {
-      Alert.alert('Processing failed', getErrorMessage(error));
+    } catch (e) {
+      Alert.alert('Failed to start upload', getErrorMessage(e));
     } finally {
-      setStage('');
-      setIsWorking(false);
+      setIsStarting(false);
     }
-  }, [navigation, selected, upsertJob]);
+  }, [extracted, navigation, selected, upsertJob]);
 
   return (
     <SafeAreaView className="flex-1 bg-background dark:bg-dark-bg" edges={['top', 'left', 'right']}>
@@ -103,11 +118,11 @@ export default function FilePickerScreen(): React.ReactElement {
           <View>
             <AppCard className="mb-3">
               <Text className="text-sm font-semibold text-text dark:text-dark-text">How it works</Text>
-              <Text className="text-xs text-muted dark:text-dark-muted mt-1 mb-2">
+              <Text className="text-xs text-muted dark:text-dark-muted mt-1">
                 1. Pick a video or audio file.{'\n'}
-                2. Audio track is extracted on-device.{'\n'}
-                3. Upload to backend for separation.{'\n'}
-                4. Review & mark narration, then export.
+                2. Convert to audio on-device.{'\n'}
+                3. Upload runs in background (you can close the app).{'\n'}
+                4. Review narration when ready.
               </Text>
             </AppCard>
             <AppButton
@@ -133,50 +148,42 @@ export default function FilePickerScreen(): React.ReactElement {
           selected ? (
             <View className="pt-4">
               <AppCard className="mb-3">
-                <Text className="text-xs text-muted dark:text-dark-muted">Size</Text>
+                <Text className="text-xs text-muted dark:text-dark-muted">Original size</Text>
                 <Text className="text-sm font-medium text-text dark:text-dark-text">{formatBytes(selected.sizeBytes)}</Text>
                 <Text className="text-xs text-muted dark:text-dark-muted mt-2">Duration</Text>
                 <Text className="text-sm font-medium text-text dark:text-dark-text">{formatDuration(selected.durationMs)}</Text>
+                {extracted ? (
+                  <>
+                    <Text className="text-xs text-muted dark:text-dark-muted mt-2">Converted audio</Text>
+                    <Text className="text-sm font-medium text-success dark:text-success">
+                      {formatBytes(extracted.sizeBytes)} · Ready to upload
+                    </Text>
+                  </>
+                ) : null}
               </AppCard>
-              <AppButton label="Process" onPress={() => void handleProcess()} iconName="play-circle-outline" fullWidth size="lg" />
+              {!extracted ? (
+                <AppButton
+                  label="Convert to Audio"
+                  onPress={() => void handleConvert()}
+                  iconName="musical-note-outline"
+                  fullWidth
+                  size="lg"
+                />
+              ) : (
+                <AppButton
+                  label="Upload & Process in Background"
+                  onPress={() => void handleUpload()}
+                  iconName="cloud-upload-outline"
+                  fullWidth
+                  size="lg"
+                />
+              )}
             </View>
           ) : null
         }
-        renderItem={({ item }) => <AudioFileListItem file={item} onRemove={() => setSelected(null)} />}
+        renderItem={({ item }) => <AudioFileListItem file={item} onRemove={() => { setSelected(null); setExtracted(null); }} />}
       />
-      <LoadingOverlay visible={isPicking || isWorking} message={stage || 'Opening picker…'} />
+      <LoadingOverlay visible={isPicking || isExtracting || isStarting} message={isExtracting ? 'Converting…' : isStarting ? 'Starting upload…' : 'Opening picker…'} />
     </SafeAreaView>
   );
-}
-
-interface RemoteJobLite {
-  jobId: string;
-  status: string;
-  vocalsUrl: string | null;
-  accompanimentUrl: string | null;
-  error: string | null;
-}
-
-async function waitForSeparation(jobId: string): Promise<RemoteJobLite> {
-  const base = 'https://yukeemc-audio-processor-backend.hf.space';
-  for (let i = 0; i < 60; i++) {
-    await new Promise((r) => setTimeout(r, 10000));
-    try {
-      const res = await fetch(`${base}/api/jobs`);
-      const json = (await res.json()) as { tasks: RemoteJobLite[] };
-      const found = json.tasks.find((t) => t.jobId === jobId);
-      if (!found) continue;
-      if (found.status === 'separated' && found.vocalsUrl && found.accompanimentUrl) {
-        return {
-          ...found,
-          vocalsUrl: found.vocalsUrl.startsWith('http') ? found.vocalsUrl : `${base}${found.vocalsUrl}`,
-          accompanimentUrl: found.accompanimentUrl.startsWith('http') ? found.accompanimentUrl : `${base}${found.accompanimentUrl}`,
-        };
       }
-      if (found.status === 'failed') return found;
-    } catch {
-      // ignore transient errors
-    }
-  }
-  return { jobId, status: 'failed', vocalsUrl: null, accompanimentUrl: null, error: 'Timed out waiting for separation' };
-    }
