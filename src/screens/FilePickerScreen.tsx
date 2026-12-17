@@ -11,7 +11,7 @@ import type { JobMode } from '@/api/jobs';
 import { useAudioPicker } from '@/hooks/useAudioPicker';
 import { separateAudio } from '@/api/tasks';
 import { useJobStore } from '@/store/useJobStore';
-import { extractAudioForUpload, downloadStem, processVoiceLocally } from '@/services/audioProcessor';
+import { extractAudioForUpload, downloadStem } from '@/services/audioProcessor';
 import { getErrorMessage } from '@/utils/error';
 import { formatBytes, formatDuration } from '@/utils/format';
 import { generateId } from '@/utils/id';
@@ -21,24 +21,17 @@ import AppCard from '@/components/AppCard';
 import EmptyState from '@/components/EmptyState';
 import AudioFileListItem from '@/components/AudioFileListItem';
 import LoadingOverlay from '@/components/LoadingOverlay';
-import SegmentedControl from '@/components/SegmentedControl';
 
 type FilePickerNavigation = CompositeNavigationProp<
   NativeStackNavigationProp<RootStackParamList, 'FilePicker'>,
   BottomTabNavigationProp<TabParamList>
 >;
 
-const MODE_OPTIONS: { label: string; value: JobMode }[] = [
-  { label: 'Song', value: 'song' },
-  { label: 'Read / Voice', value: 'voice' },
-];
-
 export default function FilePickerScreen(): React.ReactElement {
   const navigation = useNavigation<FilePickerNavigation>();
   const { isPicking, pickAudioFiles } = useAudioPicker();
   const upsertJob = useJobStore((s) => s.upsertJob);
   const [selected, setSelected] = useState<AudioFile | null>(null);
-  const [mode, setMode] = useState<JobMode>('song');
   const [isWorking, setIsWorking] = useState(false);
   const [stage, setStage] = useState('');
 
@@ -54,41 +47,14 @@ export default function FilePickerScreen(): React.ReactElement {
     const now = Date.now();
 
     try {
-      if (mode === 'voice') {
-        setStage('Processing voice locally…');
-        const result = await processVoiceLocally(selected.uri, localId);
-        if (!result.success) {
-          throw new Error(result.error ?? 'Local voice processing failed');
-        }
-        upsertJob({
-          jobId: localId,
-          fileName: selected.name,
-          sourceUri: selected.uri,
-          mode: 'voice',
-          status: 'completed',
-          vocalsUrl: null,
-          accompanimentUrl: null,
-          fullMixUrl: null,
-          outputUrl: result.outputPath,
-          autoSpeechRanges: [],
-          error: null,
-          ranges: [],
-          createdAt: now,
-          updatedAt: now,
-        });
-        setSelected(null);
-        navigation.navigate('Tabs', { screen: 'Reports' });
-        return;
-      }
-
-      setStage('Extracting audio locally…');
+      setStage('Extracting audio from video…');
       const extracted = await extractAudioForUpload(selected.uri, localId);
       if (!extracted.success) {
         throw new Error(`Audio extraction failed: ${extracted.error ?? 'unknown'}`);
       }
 
       setStage('Uploading to backend…');
-      const upload = await separateAudio(extracted.outputPath, `${localId}.m4a`, 'audio/mp4', mode);
+      const upload = await separateAudio(extracted.outputUri, `${localId}.m4a`, 'audio/mp4', 'song');
 
       setStage('Waiting for separation…');
       const remote = await waitForSeparation(upload.jobId);
@@ -124,7 +90,7 @@ export default function FilePickerScreen(): React.ReactElement {
       setStage('');
       setIsWorking(false);
     }
-  }, [mode, navigation, selected, upsertJob]);
+  }, [navigation, selected, upsertJob]);
 
   return (
     <SafeAreaView className="flex-1 bg-background dark:bg-dark-bg" edges={['top', 'left', 'right']}>
@@ -136,13 +102,13 @@ export default function FilePickerScreen(): React.ReactElement {
         ListHeaderComponent={() => (
           <View>
             <AppCard className="mb-3">
-              <Text className="text-sm font-semibold text-text dark:text-dark-text">Processing mode</Text>
+              <Text className="text-sm font-semibold text-text dark:text-dark-text">How it works</Text>
               <Text className="text-xs text-muted dark:text-dark-muted mt-1 mb-2">
-                {mode === 'song'
-                  ? 'Local audio extract → backend separation → download stems → review & local mix.'
-                  : 'Full local voice processing: denoise, compress, subtle reverb, loudness -16 LUFS.'}
+                1. Pick a video or audio file.{'\n'}
+                2. Audio track is extracted on-device.{'\n'}
+                3. Upload to backend for separation.{'\n'}
+                4. Review & mark narration, then export.
               </Text>
-              <SegmentedControl<JobMode> options={MODE_OPTIONS} value={mode} onChange={setMode} />
             </AppCard>
             <AppButton
               label={selected ? 'Pick a different file' : 'Pick audio / video'}
@@ -207,11 +173,9 @@ async function waitForSeparation(jobId: string): Promise<RemoteJobLite> {
           accompanimentUrl: found.accompanimentUrl.startsWith('http') ? found.accompanimentUrl : `${base}${found.accompanimentUrl}`,
         };
       }
-      if (found.status === 'failed') {
-        return found;
-      }
+      if (found.status === 'failed') return found;
     } catch {
-      // 网络抖动，继续轮询
+      // ignore transient errors
     }
   }
   return { jobId, status: 'failed', vocalsUrl: null, accompanimentUrl: null, error: 'Timed out waiting for separation' };
