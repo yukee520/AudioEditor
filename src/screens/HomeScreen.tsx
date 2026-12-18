@@ -5,9 +5,9 @@ import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '@/types/navigation';
 import type { LocalJob } from '@/store/useJobStore';
-import type { RemoteJobStatus } from '@/api/jobs';
 import { useJobStore } from '@/store/useJobStore';
 import { listJobs } from '@/api/jobs';
+import { getServiceJobs, type ServiceJob } from '@/services/uploadService';
 import { useAppTheme } from '@/hooks/useAppTheme';
 import { formatRelativeTime } from '@/utils/format';
 import StatTile from '@/components/StatTile';
@@ -18,63 +18,77 @@ import StatusBadge from '@/components/StatusBadge';
 import ProgressBar from '@/components/ProgressBar';
 
 type HomeNavigation = NativeStackNavigationProp<RootStackParamList>;
-const POLL_INTERVAL_MS = 10000;
+const POLL_INTERVAL_MS = 5000;
 
-function toTaskStatus(status: RemoteJobStatus): 'pending' | 'processing' | 'completed' | 'failed' {
+function toTaskStatus(status: string): 'pending' | 'processing' | 'completed' | 'failed' {
   if (status === 'completed') return 'completed';
   if (status === 'failed') return 'failed';
-  if (status === 'review_ready') return 'pending';
+  if (status === 'review_ready' || status === 'separated') return 'pending';
   return 'processing';
 }
 
 export default function HomeScreen(): React.ReactElement {
   const navigation = useNavigation<HomeNavigation>();
   const { isDark } = useAppTheme();
-  const jobs = useJobStore((state) => state.jobs);
-  const updateJob = useJobStore((state) => state.updateJob);
+  const jobs = useJobStore((s) => s.jobs);
+  const updateJob = useJobStore((s) => s.updateJob);
+  const upsertJob = useJobStore((s) => s.upsertJob);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  const syncOnce = useCallback(async (): Promise<void> => {
+  const syncOnce = useCallback(async () => {
     try {
-      const remoteJobs = await listJobs();
-      for (const remote of remoteJobs) {
-        const local = jobs.find((j) => j.jobId === remote.jobId);
-        if (!local) continue;
-        if (
-          remote.status !== local.status ||
-          remote.outputUrl !== local.outputUrl ||
-          remote.vocalsUrl !== local.vocalsUrl ||
-          remote.autoSpeechRanges.length !== local.autoSpeechRanges.length
-        ) {
-          updateJob(remote.jobId, {
-            status: remote.status,
-            vocalsUrl: remote.vocalsUrl,
-            accompanimentUrl: remote.accompanimentUrl,
-            outputUrl: remote.outputUrl,
-            autoSpeechRanges: remote.autoSpeechRanges,
-            error: remote.error,
+      const serviceJobs = await getServiceJobs();
+      for (const sj of serviceJobs) {
+        const local = jobs.find((j) => j.jobId === sj.jobId);
+        const mapped = sj.status === 'review_ready' ? 'review_ready' : sj.status === 'failed' ? 'failed' : sj.status === 'separating' ? 'separating' : 'queued';
+        if (!local) {
+          upsertJob({
+            jobId: sj.jobId, fileName: `Job ${sj.jobId}`, sourceUri: '',
+            mode: 'song', status: mapped as LocalJob['status'],
+            vocalsUrl: sj.vocalsUrl, accompanimentUrl: sj.accompanimentUrl,
+            fullMixUrl: null, outputUrl: null, autoSpeechRanges: [],
+            error: sj.error, ranges: [], createdAt: sj.updatedAt, updatedAt: sj.updatedAt,
+          });
+        } else if (mapped !== local.status) {
+          updateJob(sj.jobId, {
+            status: mapped as LocalJob['status'],
+            vocalsUrl: sj.vocalsUrl,
+            accompanimentUrl: sj.accompanimentUrl,
+            error: sj.error,
           });
         }
       }
+      try {
+        const remote = await listJobs();
+        for (const r of remote) {
+          const local = jobs.find((j) => j.jobId === r.jobId);
+          if (!local || local.status === 'review_ready') continue;
+          if (r.status !== local.status) {
+            updateJob(r.jobId, { status: r.status, outputUrl: r.outputUrl, error: r.error });
+          }
+        }
+      } catch {}
     } catch {}
-  }, [jobs, updateJob]);
+  }, [jobs, updateJob, upsertJob]);
 
   useFocusEffect(
     useCallback(() => {
       void syncOnce();
       intervalRef.current = setInterval(() => void syncOnce(), POLL_INTERVAL_MS);
-      return () => {
-        if (intervalRef.current) clearInterval(intervalRef.current);
-      };
+      return () => { if (intervalRef.current) clearInterval(intervalRef.current); };
     }, [syncOnce]),
   );
 
+  useEffect(() => {
+    return () => { if (intervalRef.current) clearInterval(intervalRef.current); };
+  }, []);
+
   const stats = useMemo(() => {
     let active = 0, completed = 0, failed = 0;
-    for (const job of jobs) {
-      if (job.status === 'completed') completed++;
-      else if (job.status === 'failed') failed++;
+    for (const j of jobs) {
+      if (j.status === 'completed') completed++;
+      else if (j.status === 'failed') failed++;
       else active++;
     }
     return { active, completed, failed };
@@ -83,11 +97,25 @@ export default function HomeScreen(): React.ReactElement {
   const handleStartNew = useCallback(() => navigation.navigate('FilePicker'), [navigation]);
 
   const handleOpenJob = useCallback((job: LocalJob) => {
-    if (job.status === 'review_ready') {
-      const audioFile = { id: job.jobId, uri: job.sourceUri, name: job.fileName, mimeType: null, sizeBytes: null, durationMs: null, source: 'library' as const, addedAt: job.createdAt };
-      navigation.navigate('NarrationMarker', { audioFile, existingMarker: null, jobId: job.jobId, vocalsUrl: job.vocalsUrl ?? '', accompanimentUrl: job.accompanimentUrl ?? '' });
+    if (job.status === 'review_ready' || job.status === 'separated') {
+      if (!job.vocalsUrl || !job.accompanimentUrl) {
+        Alert.alert('Missing stems', 'Stems not ready.');
+        return;
+      }
+      navigation.navigate('NarrationMarker', {
+        audioFile: {
+          id: job.jobId, uri: job.sourceUri, name: job.fileName, mimeType: null,
+          sizeBytes: null, durationMs: null, source: 'library', addedAt: job.createdAt,
+        },
+        existingMarker: null, jobId: job.jobId,
+        vocalsUrl: job.vocalsUrl, accompanimentUrl: job.accompanimentUrl,
+      });
+    } else if (job.status === 'completed') {
+      Alert.alert('Completed', job.outputUrl ?? 'Ready in Reports.');
+    } else if (job.status === 'failed') {
+      Alert.alert('Failed', job.error ?? 'Task failed.');
     } else {
-      Alert.alert('Status', `Task is currently ${job.status.replace('_', ' ')}.`);
+      Alert.alert('In progress', 'Task is still processing.');
     }
   }, [navigation]);
 
