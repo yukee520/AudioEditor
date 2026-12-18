@@ -7,9 +7,10 @@ import Toast from 'react-native-toast-message';
 import Ionicons from 'react-native-vector-icons/Ionicons';
 import type { RootStackParamList } from '@/types/navigation';
 import type { LocalJob } from '@/store/useJobStore';
-import type { RemoteJobStatus } from '@/api/jobs';
+import type { RemoteJobStatus, JobMode } from '@/api/jobs';
 import { useJobStore } from '@/store/useJobStore';
 import { listJobs, deleteJob } from '@/api/jobs';
+import { getServiceJobs, type ServiceJob } from '@/services/uploadService';
 import { useAppTheme } from '@/hooks/useAppTheme';
 import { getErrorMessage } from '@/utils/error';
 import { formatRelativeTime } from '@/utils/format';
@@ -21,28 +22,57 @@ import EmptyState from '@/components/EmptyState';
 import ErrorState from '@/components/ErrorState';
 
 type Nav = NativeStackNavigationProp<RootStackParamList>;
-const POLL_INTERVAL_MS = 10000;
+const POLL_INTERVAL_MS = 5000;
 
-function statusToProgress(status: RemoteJobStatus): number {
-  const map: Record<RemoteJobStatus, number> = {
-    queued: 10, separating: 30, suppressing_breath: 50, normalizing: 60,
-    detecting_speech: 70, review_ready: 80, mixing: 90, completed: 100, failed: 100,
-  };
-  return map[status] ?? 0;
+function statusToProgress(status: string): number {
+  switch (status) {
+    case 'queued': return 10;
+    case 'uploading': return 20;
+    case 'separating': return 40;
+    case 'suppressing_breath': return 60;
+    case 'detecting_speech': return 70;
+    case 'review_ready':
+    case 'separated': return 80;
+    case 'normalizing': return 60;
+    case 'mixing': return 90;
+    case 'completed': return 100;
+    case 'failed': return 100;
+    default: return 0;
+  }
 }
-function statusToLabel(status: RemoteJobStatus): string {
-  const map: Record<RemoteJobStatus, string> = {
-    queued: 'Queued', separating: 'Separating stems', suppressing_breath: 'Suppressing breath',
-    normalizing: 'Normalizing voice', detecting_speech: 'Detecting narration',
-    review_ready: 'Ready to review', mixing: 'Mixing', completed: 'Completed', failed: 'Failed',
-  };
-  return map[status] ?? 'Unknown';
+
+function statusToLabel(status: string): string {
+  switch (status) {
+    case 'queued': return 'Queued';
+    case 'uploading': return 'Uploading';
+    case 'separating': return 'Separating stems';
+    case 'suppressing_breath': return 'Suppressing breath';
+    case 'detecting_speech': return 'Detecting narration';
+    case 'review_ready':
+    case 'separated': return 'Ready to review';
+    case 'normalizing': return 'Normalizing voice';
+    case 'mixing': return 'Mixing';
+    case 'completed': return 'Completed';
+    case 'failed': return 'Failed';
+    default: return 'Unknown';
+  }
 }
-function toTaskStatus(s: RemoteJobStatus): 'pending' | 'processing' | 'completed' | 'failed' {
-  if (s === 'completed') return 'completed';
-  if (s === 'failed') return 'failed';
-  if (s === 'review_ready') return 'pending';
+
+function toTaskStatus(status: string): 'pending' | 'processing' | 'completed' | 'failed' {
+  if (status === 'completed') return 'completed';
+  if (status === 'failed') return 'failed';
+  if (status === 'review_ready' || status === 'separated') return 'pending';
   return 'processing';
+}
+
+function mapServiceStatus(s: ServiceJob['status']): RemoteJobStatus {
+  switch (s) {
+    case 'uploading': return 'queued';
+    case 'separating': return 'separating';
+    case 'review_ready': return 'review_ready';
+    case 'failed': return 'failed';
+    default: return 'queued';
+  }
 }
 
 export default function TaskQueueScreen(): React.ReactElement {
@@ -50,6 +80,7 @@ export default function TaskQueueScreen(): React.ReactElement {
   const { isDark } = useAppTheme();
   const jobs = useJobStore((s) => s.jobs);
   const updateJob = useJobStore((s) => s.updateJob);
+  const upsertJob = useJobStore((s) => s.upsertJob);
   const removeJob = useJobStore((s) => s.removeJob);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -57,38 +88,87 @@ export default function TaskQueueScreen(): React.ReactElement {
 
   const syncOnce = useCallback(async () => {
     try {
-      const remoteJobs = await listJobs();
-      for (const remote of remoteJobs) {
-        const local = jobs.find((j) => j.jobId === remote.jobId);
-        if (!local) continue;
-        if (
-          remote.status !== local.status ||
-          remote.outputUrl !== local.outputUrl ||
-          remote.vocalsUrl !== local.vocalsUrl ||
-          remote.fullMixUrl !== local.fullMixUrl ||
-          remote.mode !== local.mode
+      // 1. 读原生服务的结果（后台任务）
+      const serviceJobs = await getServiceJobs();
+      for (const sj of serviceJobs) {
+        const local = jobs.find((j) => j.jobId === sj.jobId);
+        const mappedStatus = mapServiceStatus(sj.status);
+        if (!local) {
+          // 服务里存在但 store 里没有（比如 App 被关闭后重开）
+          upsertJob({
+            jobId: sj.jobId,
+            fileName: `Job ${sj.jobId}`,
+            sourceUri: '',
+            mode: 'song' as JobMode,
+            status: mappedStatus,
+            vocalsUrl: sj.vocalsUrl,
+            accompanimentUrl: sj.accompanimentUrl,
+            fullMixUrl: null,
+            outputUrl: null,
+            autoSpeechRanges: [],
+            error: sj.error,
+            ranges: [],
+            createdAt: sj.updatedAt,
+            updatedAt: sj.updatedAt,
+          });
+        } else if (
+          mappedStatus !== local.status ||
+          sj.vocalsUrl !== local.vocalsUrl ||
+          sj.accompanimentUrl !== local.accompanimentUrl ||
+          sj.error !== local.error
         ) {
-          updateJob(remote.jobId, {
-            status: remote.status, mode: remote.mode,
-            vocalsUrl: remote.vocalsUrl, accompanimentUrl: remote.accompanimentUrl,
-            fullMixUrl: remote.fullMixUrl, outputUrl: remote.outputUrl,
-            autoSpeechRanges: remote.autoSpeechRanges, error: remote.error,
+          updateJob(sj.jobId, {
+            status: mappedStatus,
+            vocalsUrl: sj.vocalsUrl,
+            accompanimentUrl: sj.accompanimentUrl,
+            error: sj.error,
           });
         }
       }
+
+      // 2. 同时轮询后端（兜底）
+      try {
+        const remoteJobs = await listJobs();
+        for (const remote of remoteJobs) {
+          const local = jobs.find((j) => j.jobId === remote.jobId);
+          if (!local) continue;
+          // 如果本地服务已经给了 review_ready，就不覆盖
+          if (local.status === 'review_ready') continue;
+          if (
+            remote.status !== local.status ||
+            remote.outputUrl !== local.outputUrl
+          ) {
+            updateJob(remote.jobId, {
+              status: remote.status,
+              outputUrl: remote.outputUrl,
+              error: remote.error,
+            });
+          }
+        }
+      } catch {
+        // 后端不可达时忽略，保留服务结果
+      }
+
       setSyncError(null);
     } catch (e) {
       setSyncError(getErrorMessage(e));
     }
-  }, [jobs, updateJob]);
+  }, [jobs, updateJob, upsertJob]);
 
-  useFocusEffect(useCallback(() => {
-    void syncOnce();
-    intervalRef.current = setInterval(() => void syncOnce(), POLL_INTERVAL_MS);
-    return () => {
-      if (intervalRef.current) clearInterval(intervalRef.current);
-    };
-  }, [syncOnce]));
+  useFocusEffect(
+    useCallback(() => {
+      void syncOnce();
+      intervalRef.current = setInterval(() => {
+        void syncOnce();
+      }, POLL_INTERVAL_MS);
+      return () => {
+        if (intervalRef.current !== null) {
+          clearInterval(intervalRef.current);
+          intervalRef.current = null;
+        }
+      };
+    }, [syncOnce]),
+  );
 
   const handleRefresh = useCallback(async () => {
     setIsRefreshing(true);
@@ -97,18 +177,13 @@ export default function TaskQueueScreen(): React.ReactElement {
   }, [syncOnce]);
 
   const handleDelete = useCallback((job: LocalJob) => {
-    Alert.alert('Delete task', `Remove "${job.fileName}" and its files from the server?`, [
+    Alert.alert('Delete task', `Remove "${job.fileName}"?`, [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete', style: 'destructive',
         onPress: () => {
           void (async () => {
-            try {
-              await deleteJob(job.jobId);
-            } catch (e) {
-              // 即使服务端删除失败也移除本地
-              console.log('delete remote error', e);
-            }
+            try { await deleteJob(job.jobId); } catch {}
             removeJob(job.jobId);
             Toast.show({ type: 'success', text1: 'Task deleted' });
           })();
@@ -118,12 +193,12 @@ export default function TaskQueueScreen(): React.ReactElement {
   }, [removeJob]);
 
   const handleOpenJob = useCallback((job: LocalJob) => {
-    if (job.mode === 'voice') {
-      if (job.outputUrl) Alert.alert('Completed', `Output: ${job.outputUrl}`);
-      else Alert.alert('Processing', 'Voice normalization is still running.');
-      return;
-    }
-    if (job.status === 'review_ready') {
+    const status = job.status;
+    if (status === 'review_ready' || status === 'separated') {
+      if (!job.vocalsUrl || !job.accompanimentUrl) {
+        Alert.alert('Missing stems', 'Stems not ready yet.');
+        return;
+      }
       navigation.navigate('NarrationMarker', {
         audioFile: {
           id: job.jobId, uri: job.sourceUri, name: job.fileName, mimeType: null,
@@ -131,20 +206,20 @@ export default function TaskQueueScreen(): React.ReactElement {
         },
         existingMarker: null,
         jobId: job.jobId,
-        vocalsUrl: job.vocalsUrl ?? '',
-        accompanimentUrl: job.accompanimentUrl ?? '',
+        vocalsUrl: job.vocalsUrl,
+        accompanimentUrl: job.accompanimentUrl,
       });
       return;
     }
-    if (job.status === 'completed') {
+    if (status === 'completed') {
       Alert.alert('Completed', job.outputUrl ?? 'Ready in Reports.');
       return;
     }
-    if (job.status === 'failed') {
+    if (status === 'failed') {
       Alert.alert('Failed', job.error ?? 'Task failed.');
       return;
     }
-    Alert.alert('In progress', `Task is ${statusToLabel(job.status)}.`);
+    Alert.alert('In progress', `Task is ${statusToLabel(status)}.`);
   }, [navigation]);
 
   return (
@@ -190,7 +265,7 @@ export default function TaskQueueScreen(): React.ReactElement {
                   {item.fileName}
                 </Text>
                 <Text className="text-xs text-muted dark:text-dark-muted mt-1">
-                  {item.mode === 'voice' ? 'Read / Voice' : 'Song'} · {formatRelativeTime(item.createdAt)}
+                  {formatRelativeTime(item.createdAt)}
                 </Text>
               </View>
               <View className="flex-row items-center">
