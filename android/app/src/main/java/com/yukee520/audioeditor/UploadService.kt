@@ -58,7 +58,6 @@ class UploadService : Service() {
         saveResult(jobId, "uploading", null, null, null)
         updateNotification("Uploading $fileName…", 5)
 
-        // 1. 上传
         val file = File(audioPath)
         if (!file.exists()) {
             throw IllegalStateException("Audio file not found: $audioPath")
@@ -87,51 +86,76 @@ class UploadService : Service() {
 
         val uploadJson = JSONObject(uploadBody)
         val remoteJobId = uploadJson.getString("jobId")
+        Log.d("UploadService", "localJobId=$jobId remoteJobId=$remoteJobId")
         saveResult(jobId, "separating", null, null, null)
         updateNotification("Separating stems…", 20)
 
-        // 2. 轮询
         var attempts = 0
-        while (attempts < 60) {
+        var foundVocals: String? = null
+        var foundAcc: String? = null
+
+        while (attempts < 180) {
             Thread.sleep(10000)
             attempts++
 
-            val listReq = Request.Builder().url("$baseUrl/api/jobs").get().build()
-            val listResp = client.newCall(listReq).execute()
-            val listBody = listResp.body?.string() ?: continue
-            if (!listResp.isSuccessful) continue
-
-            val tasks = JSONObject(listBody).optJSONArray("tasks") ?: continue
-            val found = findTask(tasks, remoteJobId) ?: continue
-            val status = found.optString("status")
-
-            when (status) {
-                "separated" -> {
-                    val vocals = found.optString("vocalsUrl")
-                    val acc = found.optString("accompanimentUrl")
-                    if (vocals.isNotEmpty() && acc.isNotEmpty()) {
-                        updateNotification("Downloading stems…", 70)
-                        val vocalsLocal = downloadFile(vocals, jobId, "vocals.wav")
-                        val accLocal = downloadFile(acc, jobId, "accompaniment.wav")
-                        saveResult(jobId, "review_ready", vocalsLocal, accLocal, null)
-                        notify("Ready to review", "$fileName is ready for narration marking.")
-                        return
-                    }
+            try {
+                val listReq = Request.Builder().url("$baseUrl/api/jobs").get().build()
+                val listResp = client.newCall(listReq).execute()
+                val listBody = listResp.body?.string() ?: ""
+                if (!listResp.isSuccessful) {
+                    Log.w("UploadService", "poll HTTP ${listResp.code}")
+                    continue
                 }
-                "failed" -> {
-                    val err = found.optString("error")
+
+                val tasks = JSONObject(listBody).optJSONArray("tasks")
+                if (tasks == null) {
+                    Log.w("UploadService", "no tasks array in response")
+                    continue
+                }
+
+                val found = findTask(tasks, remoteJobId)
+                if (found == null) {
+                    Log.w("UploadService", "remoteJobId $remoteJobId not found in ${tasks.length()} tasks")
+                    continue
+                }
+
+                val status = found.optString("status")
+                Log.d("UploadService", "poll attempt=$attempts status=$status")
+
+                if (status == "separated" || status == "review_ready") {
+                    val v = found.optString("vocalsUrl", "")
+                    val a = found.optString("accompanimentUrl", "")
+                    Log.d("UploadService", "status=$status vocalsUrl=$v accUrl=$a")
+                    if (v.isNotEmpty() && a.isNotEmpty()) {
+                        foundVocals = v
+                        foundAcc = a
+                        break
+                    }
+                } else if (status == "failed") {
+                    val err = found.optString("error", "Unknown error")
                     saveResult(jobId, "failed", null, null, err)
                     notify("Processing failed", err)
                     return
                 }
+            } catch (e: Exception) {
+                Log.w("UploadService", "poll exception: ${e.message}")
             }
-            // 更新进度（粗略估计）
+
             val progress = 20 + minOf(attempts * 2, 45)
             updateNotification("Separating stems… (${attempts * 10}s)", progress)
         }
 
-        saveResult(jobId, "failed", null, null, "Timed out waiting for separation")
-        notify("Processing failed", "Timed out")
+        if (foundVocals == null || foundAcc == null) {
+            saveResult(jobId, "failed", null, null, "Timed out waiting for separation")
+            notify("Processing failed", "Timed out")
+            return
+        }
+
+        updateNotification("Downloading stems…", 70)
+        val vocalsLocal = downloadFile(foundVocals, jobId, "vocals.wav")
+        val accLocal = downloadFile(foundAcc, jobId, "accompaniment.wav")
+        saveResult(jobId, "review_ready", vocalsLocal, accLocal, null)
+        notify("Ready to review", "$fileName is ready for narration marking.")
     }
 
     private fun findTask(tasks: JSONArray, jobId: String): JSONObject? {
@@ -156,6 +180,10 @@ class UploadService : Service() {
                 }
             }
         }
+        val size = outFile.length()
+        if (size < 1024) {
+            throw IllegalStateException("Downloaded $fileName is too small: $size bytes")
+        }
         return "file://${outFile.absolutePath}"
     }
 
@@ -164,9 +192,9 @@ class UploadService : Service() {
         val json = JSONObject()
         json.put("jobId", jobId)
         json.put("status", status)
-        json.put("vocalsUrl", vocalsUrl ?: JSONObject.NULL)
-        json.put("accompanimentUrl", accUrl ?: JSONObject.NULL)
-        json.put("error", error ?: JSONObject.NULL)
+        if (vocalsUrl != null) json.put("vocalsUrl", vocalsUrl)
+        if (accUrl != null) json.put("accompanimentUrl", accUrl)
+        if (error != null) json.put("error", error)
         json.put("updatedAt", System.currentTimeMillis())
         prefs.edit().putString(jobId, json.toString()).apply()
     }
