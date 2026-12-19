@@ -119,20 +119,20 @@ class UploadService : Service() {
                     continue
                 }
 
-                val status = found.optString("status")
+                val status = if (found.isNull("status")) "" else found.optString("status", "")
                 Log.d("UploadService", "poll attempt=$attempts status=$status")
 
                 if (status == "separated" || status == "review_ready") {
-                    val v = found.optString("vocalsUrl", "")
-                    val a = found.optString("accompanimentUrl", "")
+                    val v = if (found.isNull("vocalsUrl")) "" else found.optString("vocalsUrl", "")
+                    val a = if (found.isNull("accompanimentUrl")) "" else found.optString("accompanimentUrl", "")
                     Log.d("UploadService", "status=$status vocalsUrl=$v accUrl=$a")
-                    if (v.isNotEmpty() && a.isNotEmpty()) {
+                    if (v.isNotEmpty() && a.isNotEmpty() && v != "null" && a != "null") {
                         foundVocals = v
                         foundAcc = a
                         break
                     }
                 } else if (status == "failed") {
-                    val err = found.optString("error", "Unknown error")
+                    val err = if (found.isNull("error")) "Unknown error" else found.optString("error", "Unknown error")
                     saveResult(jobId, "failed", null, null, err)
                     notify("Processing failed", err)
                     return
@@ -166,14 +166,29 @@ class UploadService : Service() {
         return null
     }
 
+    private fun resolveUrl(url: String): String {
+        val trimmed = url.trim()
+        if (trimmed.isEmpty() || trimmed == "null") {
+            throw IllegalStateException("Invalid download URL: $url")
+        }
+        if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+            return trimmed
+        }
+        val path = if (trimmed.startsWith("/")) trimmed else "/$trimmed"
+        return "$baseUrl$path"
+    }
+
     private fun downloadFile(url: String, jobId: String, fileName: String): String {
-        val fullUrl = if (url.startsWith("http")) url else "$baseUrl$url"
+        val fullUrl = resolveUrl(url)
+        Log.d("UploadService", "downloading $fullUrl -> $fileName")
         val dir = File(filesDir, "job_$jobId")
         if (!dir.exists()) dir.mkdirs()
         val outFile = File(dir, fileName)
         val req = Request.Builder().url(fullUrl).get().build()
         client.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw IllegalStateException("Download failed: HTTP ${resp.code}")
+            if (!resp.isSuccessful) {
+                throw IllegalStateException("Download failed: HTTP ${resp.code} for $fullUrl")
+            }
             resp.body?.byteStream()?.use { input ->
                 FileOutputStream(outFile).use { output ->
                     input.copyTo(output)
