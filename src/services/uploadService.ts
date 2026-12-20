@@ -15,6 +15,7 @@ const { UploadService } = NativeModules as {
 export interface ServiceJob {
   jobId: string;
   localJobId?: string;
+  mergedId?: string;
   status: 'uploading' | 'separating' | 'review_ready' | 'failed';
   vocalsUrl: string | null;
   accompanimentUrl: string | null;
