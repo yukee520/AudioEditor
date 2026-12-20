@@ -23,10 +23,11 @@ import LoadingOverlay from '@/components/LoadingOverlay';
 type Nav = NativeStackNavigationProp<RootStackParamList, 'NarrationMarker'>;
 type Route = RouteProp<RootStackParamList, 'NarrationMarker'>;
 
+type SegmentKind = 'narration' | 'breath';
 interface ReviewSegment extends TimeRange {
+  kind: SegmentKind;
   isAutoDetected: boolean;
 }
-
 type PlayMode = 'vocals' | 'full';
 
 export default function NarrationMarkerScreen(): React.ReactElement {
@@ -37,125 +38,109 @@ export default function NarrationMarkerScreen(): React.ReactElement {
   const job = useJobStore((s) => s.getJob(jobId));
 
   const [segments, setSegments] = useState<ReviewSegment[]>([]);
-  const [isSaving, setIsSaving] = useState(false);
+  const [isProcessing, setIsProcessing] = useState(false);
   const [markStart, setMarkStart] = useState<number | null>(null);
+  const [markKind, setMarkKind] = useState<SegmentKind>('narration');
   const [seekingValue, setSeekingValue] = useState<number | null>(null);
   const [playMode, setPlayMode] = useState<PlayMode>('vocals');
-  const hasLoadedSegments = useRef(false);
+  const hasLoaded = useRef(false);
 
   const progress = useProgress();
   const playerState = usePlaybackState();
 
-  // 初始化：只 setup 一次，不主动 add（避免重复）
   useEffect(() => {
     const setup = async () => {
-      try {
-        await TrackPlayer.setupPlayer();
-      } catch {
-        // already set up
-      }
+      try { await TrackPlayer.setupPlayer(); } catch {}
     };
     void setup();
-    return () => {
-      void TrackPlayer.pause();
-    };
+    return () => { void TrackPlayer.pause(); };
   }, []);
 
-  // 播放模式或 URL 变化时重新加载音轨
   useEffect(() => {
-    const loadTrack = async () => {
-      const url = playMode === 'full' ? job?.fullMixUrl ?? vocalsUrl : vocalsUrl;
-      if (!url) {
-        Alert.alert('No audio', 'Audio URL is missing. Try re-uploading the file.');
-        return;
-      }
+    const load = async () => {
+      const url = vocalsUrl;
+      if (!url) return;
       try {
         await TrackPlayer.reset();
-        await TrackPlayer.add({
-          id: `${jobId}_${playMode}`,
-          url,
-          title: audioFile.name,
-          artist: playMode === 'full' ? 'Full mix' : 'Vocals only',
-        });
-      } catch (e) {
-        console.log('TrackPlayer load error:', e);
-      }
+        await TrackPlayer.add({ id: `${jobId}_${playMode}`, url, title: audioFile.name, artist: 'Vocals' });
+      } catch (e) { console.log('player error', e); }
     };
-    void loadTrack();
-  }, [jobId, vocalsUrl, playMode, audioFile.name, job?.fullMixUrl]);
+    void load();
+  }, [jobId, vocalsUrl, playMode, audioFile.name]);
 
-  // 加载自动标记（只一次）
   useEffect(() => {
-    if (!hasLoadedSegments.current && job?.autoSpeechRanges) {
+    if (!hasLoaded.current && job?.autoSpeechRanges) {
       setSegments(
         job.autoSpeechRanges.map((r: AutoSpeechRange, i) => ({
-          id: `auto_${i}`,
-          startMs: r.startMs,
-          endMs: r.endMs,
-          isAutoDetected: true,
+          id: `auto_${i}`, startMs: r.startMs, endMs: r.endMs,
+          kind: 'narration' as SegmentKind, isAutoDetected: true,
         })),
       );
-      hasLoadedSegments.current = true;
+      hasLoaded.current = true;
     }
   }, [job]);
 
   const handlePlayPause = useCallback(async () => {
-    if (playerState.state === State.Playing) {
-      await TrackPlayer.pause();
-    } else {
-      await TrackPlayer.play();
-    }
+    if (playerState.state === State.Playing) await TrackPlayer.pause();
+    else await TrackPlayer.play();
   }, [playerState.state]);
 
-  const handleSeek = useCallback(async (value: number) => {
-    await TrackPlayer.seekTo(value);
+  const handleSeek = useCallback(async (val: number) => {
+    await TrackPlayer.seekTo(val);
   }, []);
 
   const handleMarkCurrent = useCallback(() => {
     const currentMs = Math.round((seekingValue ?? progress.position) * 1000);
     if (markStart === null) {
       setMarkStart(currentMs);
-      Toast.show({
-        type: 'info',
-        text1: 'Start marked',
-        text2: `From ${Math.floor(currentMs / 1000)}s. Tap flag again to set end.`,
-        visibilityTime: 2000,
-      });
+      Toast.show({ type: 'info', text1: `Start marked (${markKind})`, visibilityTime: 1500 });
     } else {
       const startMs = markStart;
       const endMs = currentMs;
       if (endMs <= startMs) {
-        Toast.show({ type: 'error', text1: 'Invalid range', text2: 'End must be after start.' });
+        Toast.show({ type: 'error', text1: 'End must be after start' });
         setMarkStart(null);
         return;
       }
-      const newSegment: ReviewSegment = {
-        id: `manual_${Date.now()}`,
-        startMs,
-        endMs,
-        isAutoDetected: false,
+      const seg: ReviewSegment = {
+        id: `manual_${Date.now()}`, startMs, endMs, kind: markKind, isAutoDetected: false,
       };
-      setSegments((prev) => [...prev, newSegment].sort((a, b) => a.startMs - b.startMs));
+      setSegments((prev) => [...prev, seg].sort((a, b) => a.startMs - b.startMs));
       setMarkStart(null);
-      Toast.show({ type: 'success', text1: 'Segment added' });
+      Toast.show({ type: 'success', text1: `Added ${markKind} segment` });
     }
-  }, [markStart, progress.position, seekingValue]);
+  }, [markKind, markStart, progress.position, seekingValue]);
 
-  const handleSave = useCallback(async () => {
-    setIsSaving(true);
+  const handleRemove = useCallback((id: string) => {
+    setSegments((prev) => prev.filter((s) => s.id !== id));
+  }, []);
+
+  const handleConfirm = useCallback(async () => {
+    if (!job || !job.accompanimentUrl || !vocalsUrl) {
+      Alert.alert('Missing stems', 'Cannot process without vocal and accompaniment tracks.');
+      return;
+    }
+    const mixId = job.mergedId ?? job.jobId;
+    setIsProcessing(true);
     try {
-      await TrackPlayer.pause();
-      const finalRanges = segments.map((s) => ({ id: s.id, startMs: s.startMs, endMs: s.endMs }));
-      const result = await muteAndMix(jobId, finalRanges, true);
-      updateJob(jobId, { status: 'completed', outputUrl: result.outputUrl, ranges: finalRanges });
-      Toast.show({ type: 'success', text1: 'Complete', text2: 'Final audio is ready.' });
+      const narrationRanges = segments.filter((s) => s.kind === 'narration').map(({ id, startMs, endMs }) => ({ id, startMs, endMs }));
+      const breathRanges = segments.filter((s) => s.kind === 'breath').map(({ id, startMs, endMs }) => ({ id, startMs, endMs }));
+
+      const allRanges = [...narrationRanges, ...breathRanges];
+      const result = await muteAndMix(mixId, allRanges, true);
+      updateJob(jobId, {
+        status: 'completed',
+        outputUrl: result.outputUrl,
+        ranges: allRanges,
+      });
+      Toast.show({ type: 'success', text1: 'Complete', text2: 'Final audio saved.' });
       navigation.goBack();
     } catch (e) {
       Toast.show({ type: 'error', text1: 'Failed', text2: getErrorMessage(e) });
     } finally {
-      setIsSaving(false);
+      setIsProcessing(false);
     }
-  }, [jobId, navigation, segments, updateJob]);
+  }, [job, jobId, navigation, segments, updateJob, vocalsUrl]);
 
   const fmt = (s: number) => `${Math.floor(s / 60)}:${Math.floor(s % 60).toString().padStart(2, '0')}`;
 
@@ -165,17 +150,6 @@ export default function NarrationMarkerScreen(): React.ReactElement {
         <Text className="text-center font-bold text-text dark:text-dark-text mb-3" numberOfLines={1}>
           {audioFile.name}
         </Text>
-
-        <View className="mb-3">
-          <SegmentedControl<PlayMode>
-            options={[
-              { label: 'Vocals only', value: 'vocals' },
-              { label: 'Full mix', value: 'full' },
-            ]}
-            value={playMode}
-            onChange={setPlayMode}
-          />
-        </View>
 
         <View className="flex-row items-center justify-between">
           <Text className="text-xs text-muted dark:text-dark-muted w-10">
@@ -189,10 +163,7 @@ export default function NarrationMarkerScreen(): React.ReactElement {
               value={seekingValue ?? progress.position}
               onSlidingStart={() => setSeekingValue(progress.position)}
               onValueChange={(val) => setSeekingValue(val)}
-              onSlidingComplete={(val) => {
-                setSeekingValue(null);
-                void handleSeek(val);
-              }}
+              onSlidingComplete={(val) => { setSeekingValue(null); void handleSeek(val); }}
               minimumTrackTintColor="#2563EB"
               maximumTrackTintColor="#E2E8F0"
               thumbTintColor="#2563EB"
@@ -211,8 +182,7 @@ export default function NarrationMarkerScreen(): React.ReactElement {
           >
             <Ionicons
               name={playerState.state === State.Playing ? 'pause' : 'play'}
-              size={32}
-              color="#2563EB"
+              size={32} color="#2563EB"
               style={{ marginLeft: playerState.state === State.Playing ? 0 : 4 }}
             />
           </Pressable>
@@ -231,16 +201,28 @@ export default function NarrationMarkerScreen(): React.ReactElement {
           </Pressable>
         </View>
 
+        <View className="mt-3">
+          <Text className="text-xs text-muted dark:text-dark-muted mb-1">Mark kind</Text>
+          <SegmentedControl<SegmentKind>
+            options={[
+              { label: 'Narration', value: 'narration' },
+              { label: 'Breath', value: 'breath' },
+            ]}
+            value={markKind}
+            onChange={setMarkKind}
+          />
+        </View>
+
         {markStart !== null && (
           <View className="mt-2">
             <Text className="text-xs text-danger dark:text-danger text-center">
-              Start marked at {fmt(markStart / 1000)}. Tap flag again to set end.
+              Start marked at {fmt(markStart / 1000)} ({markKind}). Tap flag again to set end.
             </Text>
           </View>
         )}
       </AppCard>
 
-      <SectionHeader title={`Segments to Mute (${segments.length})`} />
+      <SectionHeader title={`Segments (${segments.length})`} />
     </View>
   );
 
@@ -248,7 +230,7 @@ export default function NarrationMarkerScreen(): React.ReactElement {
     <View className="pt-6">
       <AppButton
         label="Confirm & Mix"
-        onPress={() => void handleSave()}
+        onPress={() => void handleConfirm()}
         iconName="checkmark-done-outline"
         fullWidth
         size="lg"
@@ -267,24 +249,31 @@ export default function NarrationMarkerScreen(): React.ReactElement {
         ListFooterComponent={renderFooter}
         ListEmptyComponent={
           <Text className="text-sm text-muted dark:text-dark-muted text-center mt-4">
-            No segments to mute. The final output will keep all vocals.
+            No segments marked. Tap the flag to add narration or breath segments.
           </Text>
         }
         renderItem={({ item }) => (
           <View className="flex-row items-center bg-card dark:bg-dark-card border border-border dark:border-dark-border rounded-xl p-3 mb-2">
-            <View className="w-8 h-8 rounded-lg bg-danger/10 items-center justify-center mr-3">
-              <Ionicons name="mic-off-outline" size={16} color="#EF4444" />
+            <View className={[
+              'w-8 h-8 rounded-lg items-center justify-center mr-3',
+              item.kind === 'narration' ? 'bg-danger/10' : 'bg-warning/10',
+            ].join(' ')}>
+              <Ionicons
+                name={item.kind === 'narration' ? 'mic-off-outline' : 'volume-mute-outline'}
+                size={16}
+                color={item.kind === 'narration' ? '#EF4444' : '#F59E0B'}
+              />
             </View>
             <View className="flex-1">
               <Text className="text-sm font-semibold text-text dark:text-dark-text">
                 {fmt(item.startMs / 1000)} – {fmt(item.endMs / 1000)}
               </Text>
               <Text className="text-xs text-muted dark:text-dark-muted mt-0.5">
-                {item.isAutoDetected ? 'Auto-detected narration' : 'Manual segment'}
+                {item.kind === 'narration' ? 'Narration' : 'Breath'} · {item.isAutoDetected ? 'Auto' : 'Manual'}
               </Text>
             </View>
             <Pressable
-              onPress={() => setSegments((prev) => prev.filter((s) => s.id !== item.id))}
+              onPress={() => handleRemove(item.id)}
               className="p-2 active:opacity-60"
             >
               <Ionicons name="trash-outline" size={20} color="#EF4444" />
@@ -292,7 +281,7 @@ export default function NarrationMarkerScreen(): React.ReactElement {
           </View>
         )}
       />
-      <LoadingOverlay visible={isSaving} message="Mixing and normalizing…" />
+      <LoadingOverlay visible={isProcessing} message="Mixing and normalizing…" />
     </SafeAreaView>
   );
-}
+      }
