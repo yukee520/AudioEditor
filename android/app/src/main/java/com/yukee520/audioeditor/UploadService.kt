@@ -28,6 +28,17 @@ class UploadService : Service() {
     private val channelId = "upload_service_channel"
     private val notificationId = 1001
 
+    private fun logDebug(message: String) {
+        Log.d("UploadService", message)
+        try {
+            val prefs = getSharedPreferences("upload_service_debug", Context.MODE_PRIVATE)
+            val existing = prefs.getString("log", "") ?: ""
+            val ts = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US).format(java.util.Date())
+            val line = "$ts  $message\n"
+            prefs.edit().putString("log", (line + existing).take(12000)).apply()
+        } catch (_: Exception) {}
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -35,7 +46,9 @@ class UploadService : Service() {
         val audioPath = intent?.getStringExtra("audioPath") ?: return START_NOT_STICKY
         val fileName = intent?.getStringExtra("fileName") ?: "audio.m4a"
 
-        Log.d("UploadService", "onStartCommand localJobId=$localJobId audioPath=$audioPath fileName=$fileName")
+        logDebug("onStartCommand localJobId=$localJobId")
+        logDebug("audioPath=$audioPath")
+        logDebug("fileName=$fileName")
 
         createNotificationChannel()
         startForeground(notificationId, buildNotification("Preparing…", 0))
@@ -44,7 +57,7 @@ class UploadService : Service() {
             try {
                 runJob(localJobId, audioPath, fileName)
             } catch (e: Exception) {
-                Log.e("UploadService", "Job failed", e)
+                logDebug("Job failed: ${e.message}")
                 saveResult(localJobId, "failed", null, null, e.message ?: "Unknown error")
                 notify("Processing failed", e.message ?: "Unknown error")
             } finally {
@@ -65,11 +78,13 @@ class UploadService : Service() {
         updateNotification("Uploading $fileName…", 5)
 
         val audioPath = cleanPath(audioPathRaw)
+        logDebug("cleanPath=$audioPath")
         val file = File(audioPath)
         if (!file.exists()) {
+            logDebug("FILE NOT FOUND: $audioPath")
             throw IllegalStateException("Audio file not found: $audioPath")
         }
-        Log.d("UploadService", "file size = ${file.length()} bytes")
+        logDebug("file size = ${file.length()} bytes")
 
         val formBody = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
@@ -86,23 +101,21 @@ class UploadService : Service() {
             .post(formBody)
             .build()
 
-        Log.d("UploadService", "uploading to $baseUrl/api/separate …")
+        logDebug("uploading to $baseUrl/api/separate …")
         val uploadResp = client.newCall(uploadReq).execute()
         val uploadBody = uploadResp.body?.string() ?: ""
-        Log.d("UploadService", "upload HTTP ${uploadResp.code} body=$uploadBody")
+        logDebug("upload HTTP ${uploadResp.code}")
+        logDebug("upload body: ${uploadBody.take(200)}")
         if (!uploadResp.isSuccessful) {
             throw IllegalStateException("Upload failed: HTTP ${uploadResp.code} $uploadBody")
         }
 
         val uploadJson = JSONObject(uploadBody)
         val remoteJobId = uploadJson.getString("jobId")
-        Log.d("UploadService", "localJobId=$localJobId remoteJobId=$remoteJobId")
+        logDebug("localJobId=$localJobId remoteJobId=$remoteJobId")
 
-        // 用 remoteJobId 作为 SharedPreferences 的 key，保证和后端一致
         saveResult(remoteJobId, "separating", null, null, null)
-        // 同时把 localJobId 映射过去，便于前端按 localJobId 查询
         prefsAlias(localJobId, remoteJobId)
-
         updateNotification("Separating stems…", 20)
 
         var attempts = 0
@@ -118,29 +131,29 @@ class UploadService : Service() {
                 val listResp = client.newCall(listReq).execute()
                 val listBody = listResp.body?.string() ?: ""
                 if (!listResp.isSuccessful) {
-                    Log.w("UploadService", "poll HTTP ${listResp.code}")
+                    logDebug("poll HTTP ${listResp.code}")
                     continue
                 }
 
                 val tasks = JSONObject(listBody).optJSONArray("tasks")
                 if (tasks == null) {
-                    Log.w("UploadService", "no tasks array in response")
+                    logDebug("no tasks array")
                     continue
                 }
 
                 val found = findTask(tasks, remoteJobId)
                 if (found == null) {
-                    Log.w("UploadService", "remoteJobId $remoteJobId not found in ${tasks.length()} tasks")
+                    logDebug("poll $attempts: remoteJobId $remoteJobId not found in ${tasks.length()} tasks")
                     continue
                 }
 
                 val status = if (found.isNull("status")) "" else found.optString("status", "")
-                Log.d("UploadService", "poll attempt=$attempts status=$status")
+                logDebug("poll $attempts: status=$status")
 
                 if (status == "separated" || status == "review_ready") {
                     val v = if (found.isNull("vocalsUrl")) "" else found.optString("vocalsUrl", "")
                     val a = if (found.isNull("accompanimentUrl")) "" else found.optString("accompanimentUrl", "")
-                    Log.d("UploadService", "status=$status vocalsUrl=$v accUrl=$a")
+                    logDebug("status=$status vocalsUrl=$v accUrl=$a")
                     if (v.isNotEmpty() && a.isNotEmpty() && v != "null" && a != "null") {
                         foundVocals = v
                         foundAcc = a
@@ -148,12 +161,13 @@ class UploadService : Service() {
                     }
                 } else if (status == "failed") {
                     val err = if (found.isNull("error")) "Unknown error" else found.optString("error", "Unknown error")
+                    logDebug("status=failed error=$err")
                     saveResult(remoteJobId, "failed", null, null, err)
                     notify("Processing failed", err)
                     return
                 }
             } catch (e: Exception) {
-                Log.w("UploadService", "poll exception: ${e.message}")
+                logDebug("poll exception: ${e.message}")
             }
 
             val progress = 20 + minOf(attempts * 2, 45)
@@ -161,6 +175,7 @@ class UploadService : Service() {
         }
 
         if (foundVocals == null || foundAcc == null) {
+            logDebug("TIMEOUT waiting for separation")
             saveResult(remoteJobId, "failed", null, null, "Timed out waiting for separation")
             notify("Processing failed", "Timed out")
             return
@@ -169,8 +184,10 @@ class UploadService : Service() {
         updateNotification("Downloading stems…", 70)
         val vocalsLocal = downloadFile(foundVocals, remoteJobId, "vocals.wav")
         val accLocal = downloadFile(foundAcc, remoteJobId, "accompaniment.wav")
+        logDebug("download done: vocals=$vocalsLocal acc=$accLocal")
         saveResult(remoteJobId, "review_ready", vocalsLocal, accLocal, null)
         notify("Ready to review", "$fileName is ready for narration marking.")
+        logDebug("job $remoteJobId completed successfully")
     }
 
     private fun findTask(tasks: JSONArray, jobId: String): JSONObject? {
@@ -195,14 +212,14 @@ class UploadService : Service() {
 
     private fun downloadFile(url: String, jobId: String, fileName: String): String {
         val fullUrl = resolveUrl(url)
-        Log.d("UploadService", "downloading $fullUrl -> $fileName")
+        logDebug("downloading $fileName from $fullUrl")
         val dir = File(filesDir, "job_$jobId")
         if (!dir.exists()) dir.mkdirs()
         val outFile = File(dir, fileName)
         val req = Request.Builder().url(fullUrl).get().build()
         client.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {
-                throw IllegalStateException("Download failed: HTTP ${resp.code} for $fullUrl")
+                throw IllegalStateException("Download failed: HTTP ${resp.code}")
             }
             resp.body?.byteStream()?.use { input ->
                 FileOutputStream(outFile).use { output ->
@@ -211,6 +228,7 @@ class UploadService : Service() {
             }
         }
         val size = outFile.length()
+        logDebug("downloaded $fileName size=$size")
         if (size < 1024) {
             throw IllegalStateException("Downloaded $fileName is too small: $size bytes")
         }
