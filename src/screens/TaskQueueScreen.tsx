@@ -9,7 +9,7 @@ import type { RootStackParamList } from '@/types/navigation';
 import type { LocalJob } from '@/store/useJobStore';
 import type { RemoteJobStatus, JobMode } from '@/api/jobs';
 import { useJobStore } from '@/store/useJobStore';
-import { listJobs, deleteJob } from '@/api/jobs';
+import { listJobs } from '@/api/jobs';
 import { getServiceJobs, removeServiceJob, type ServiceJob } from '@/services/uploadService';
 import { useAppTheme } from '@/hooks/useAppTheme';
 import { getErrorMessage } from '@/utils/error';
@@ -174,8 +174,9 @@ export default function TaskQueueScreen(): React.ReactElement {
         text: 'Delete', style: 'destructive',
         onPress: () => {
           void (async () => {
-            try { await deleteJob(job.jobId); } catch {}
-            try { await removeServiceJob(job.jobId); } catch {}
+            try {
+              await removeServiceJob(job.jobId);
+            } catch {}
             removeJob(job.jobId);
             Toast.show({ type: 'success', text1: 'Task deleted' });
           })();
