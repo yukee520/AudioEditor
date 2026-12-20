@@ -3,6 +3,7 @@ import { NativeModules } from 'react-native';
 interface UploadServiceNative {
   startJob(jobId: string, audioPath: string, fileName: string): Promise<boolean>;
   getJobs(): Promise<string>;
+  removeJob(jobId: string): Promise<boolean>;
 }
 
 const { UploadService } = NativeModules as {
@@ -11,6 +12,7 @@ const { UploadService } = NativeModules as {
 
 export interface ServiceJob {
   jobId: string;
+  localJobId?: string;
   status: 'uploading' | 'separating' | 'review_ready' | 'failed';
   vocalsUrl: string | null;
   accompanimentUrl: string | null;
@@ -30,14 +32,18 @@ export async function startUploadJob(
 }
 
 export async function getServiceJobs(): Promise<ServiceJob[]> {
-  if (!UploadService) {
-    return [];
-  }
+  if (!UploadService) return [];
   try {
     const raw = await UploadService.getJobs();
-    const parsed = JSON.parse(raw) as ServiceJob[];
-    return parsed;
+    return JSON.parse(raw) as ServiceJob[];
   } catch {
     return [];
   }
+}
+
+export async function removeServiceJob(jobId: string): Promise<void> {
+  if (!UploadService) return;
+  try {
+    await UploadService.removeJob(jobId);
+  } catch {}
 }
