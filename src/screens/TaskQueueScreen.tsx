@@ -67,7 +67,7 @@ function toTaskStatus(status: string): 'pending' | 'processing' | 'completed' | 
 
 function mapServiceStatus(s: ServiceJob['status']): RemoteJobStatus {
   switch (s) {
-    case 'uploading': return 'queued';
+    case 'uploading': return 'separating';
     case 'separating': return 'separating';
     case 'review_ready': return 'review_ready';
     case 'failed': return 'failed';
@@ -299,4 +299,4 @@ export default function TaskQueueScreen(): React.ReactElement {
       />
     </SafeAreaView>
   );
-      }
+}
