@@ -31,19 +31,21 @@ class UploadService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val jobId = intent?.getStringExtra("jobId") ?: return START_NOT_STICKY
+        val localJobId = intent?.getStringExtra("jobId") ?: return START_NOT_STICKY
         val audioPath = intent?.getStringExtra("audioPath") ?: return START_NOT_STICKY
         val fileName = intent?.getStringExtra("fileName") ?: "audio.m4a"
+
+        Log.d("UploadService", "onStartCommand localJobId=$localJobId audioPath=$audioPath fileName=$fileName")
 
         createNotificationChannel()
         startForeground(notificationId, buildNotification("Preparing…", 0))
 
         Thread {
             try {
-                runJob(jobId, audioPath, fileName)
+                runJob(localJobId, audioPath, fileName)
             } catch (e: Exception) {
                 Log.e("UploadService", "Job failed", e)
-                saveResult(jobId, "failed", null, null, e.message ?: "Unknown error")
+                saveResult(localJobId, "failed", null, null, e.message ?: "Unknown error")
                 notify("Processing failed", e.message ?: "Unknown error")
             } finally {
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -54,14 +56,20 @@ class UploadService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun runJob(jobId: String, audioPath: String, fileName: String) {
-        saveResult(jobId, "uploading", null, null, null)
+    private fun cleanPath(uri: String): String {
+        return if (uri.startsWith("file://")) uri.removePrefix("file://") else uri
+    }
+
+    private fun runJob(localJobId: String, audioPathRaw: String, fileName: String) {
+        saveResult(localJobId, "uploading", null, null, null)
         updateNotification("Uploading $fileName…", 5)
 
+        val audioPath = cleanPath(audioPathRaw)
         val file = File(audioPath)
         if (!file.exists()) {
             throw IllegalStateException("Audio file not found: $audioPath")
         }
+        Log.d("UploadService", "file size = ${file.length()} bytes")
 
         val formBody = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
@@ -78,16 +86,23 @@ class UploadService : Service() {
             .post(formBody)
             .build()
 
+        Log.d("UploadService", "uploading to $baseUrl/api/separate …")
         val uploadResp = client.newCall(uploadReq).execute()
         val uploadBody = uploadResp.body?.string() ?: ""
+        Log.d("UploadService", "upload HTTP ${uploadResp.code} body=$uploadBody")
         if (!uploadResp.isSuccessful) {
             throw IllegalStateException("Upload failed: HTTP ${uploadResp.code} $uploadBody")
         }
 
         val uploadJson = JSONObject(uploadBody)
         val remoteJobId = uploadJson.getString("jobId")
-        Log.d("UploadService", "localJobId=$jobId remoteJobId=$remoteJobId")
-        saveResult(jobId, "separating", null, null, null)
+        Log.d("UploadService", "localJobId=$localJobId remoteJobId=$remoteJobId")
+
+        // 用 remoteJobId 作为 SharedPreferences 的 key，保证和后端一致
+        saveResult(remoteJobId, "separating", null, null, null)
+        // 同时把 localJobId 映射过去，便于前端按 localJobId 查询
+        prefsAlias(localJobId, remoteJobId)
+
         updateNotification("Separating stems…", 20)
 
         var attempts = 0
@@ -133,7 +148,7 @@ class UploadService : Service() {
                     }
                 } else if (status == "failed") {
                     val err = if (found.isNull("error")) "Unknown error" else found.optString("error", "Unknown error")
-                    saveResult(jobId, "failed", null, null, err)
+                    saveResult(remoteJobId, "failed", null, null, err)
                     notify("Processing failed", err)
                     return
                 }
@@ -146,15 +161,15 @@ class UploadService : Service() {
         }
 
         if (foundVocals == null || foundAcc == null) {
-            saveResult(jobId, "failed", null, null, "Timed out waiting for separation")
+            saveResult(remoteJobId, "failed", null, null, "Timed out waiting for separation")
             notify("Processing failed", "Timed out")
             return
         }
 
         updateNotification("Downloading stems…", 70)
-        val vocalsLocal = downloadFile(foundVocals, jobId, "vocals.wav")
-        val accLocal = downloadFile(foundAcc, jobId, "accompaniment.wav")
-        saveResult(jobId, "review_ready", vocalsLocal, accLocal, null)
+        val vocalsLocal = downloadFile(foundVocals, remoteJobId, "vocals.wav")
+        val accLocal = downloadFile(foundAcc, remoteJobId, "accompaniment.wav")
+        saveResult(remoteJobId, "review_ready", vocalsLocal, accLocal, null)
         notify("Ready to review", "$fileName is ready for narration marking.")
     }
 
@@ -212,6 +227,11 @@ class UploadService : Service() {
         if (error != null) json.put("error", error)
         json.put("updatedAt", System.currentTimeMillis())
         prefs.edit().putString(jobId, json.toString()).apply()
+    }
+
+    private fun prefsAlias(localJobId: String, remoteJobId: String) {
+        val prefs = getSharedPreferences("upload_service_job_aliases", Context.MODE_PRIVATE)
+        prefs.edit().putString(localJobId, remoteJobId).apply()
     }
 
     private fun createNotificationChannel() {
