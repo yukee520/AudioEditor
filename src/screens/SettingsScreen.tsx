@@ -8,6 +8,7 @@ import type { BreathAttenuation, ProcessMode } from '@/types/process';
 import { BREATH_ATTENUATION_OPTIONS, PROCESS_MODE_LABELS } from '@/types/process';
 import { useSettingsStore } from '@/store/useSettingsStore';
 import { useSelectionStore } from '@/store/useSelectionStore';
+import { getUploadDebugLog, clearUploadDebugLog } from '@/services/uploadService';
 import { useAppTheme } from '@/hooks/useAppTheme';
 import ScreenHeader from '@/components/ScreenHeader';
 import SectionHeader from '@/components/SectionHeader';
@@ -70,6 +71,25 @@ export default function SettingsScreen(): React.ReactElement {
       },
     ]);
   }, [clearSelection, queryClient]);
+
+  const handleShowUploadLog = useCallback(async (): Promise<void> => {
+    const log = await getUploadDebugLog();
+    Alert.alert(
+      'Upload debug log',
+      log.trim().length > 0 ? log.slice(0, 4000) : '(empty)',
+      [
+        {
+          text: 'Clear',
+          style: 'destructive',
+          onPress: (): void => {
+            void clearUploadDebugLog();
+            Toast.show({ type: 'success', text1: 'Log cleared' });
+          },
+        },
+        { text: 'OK', style: 'cancel' },
+      ],
+    );
+  }, []);
 
   const breathOptions = BREATH_ATTENUATION_OPTIONS.map((value) => ({
     label: `-${value} dB`,
@@ -155,12 +175,21 @@ export default function SettingsScreen(): React.ReactElement {
           iconName="sync-outline"
         />
 
-        <SectionHeader title="Data" />
+        <SectionHeader title="Diagnostics" />
         <AppCard className="mb-3">
           <Text className="text-xs text-muted dark:text-dark-muted leading-5">
-            Processing runs through the Audio Processor service. Cached data only affects this device.
+            View the background UploadService log. Useful when tasks stay queued or fail silently.
           </Text>
         </AppCard>
+        <AppButton
+          label="Show upload debug log"
+          onPress={() => void handleShowUploadLog()}
+          variant="secondary"
+          iconName="bug-outline"
+          fullWidth
+        />
+
+        <SectionHeader title="Data" />
         <AppButton label="Clear cached data" onPress={handleClearCache} variant="secondary" iconName="trash-outline" fullWidth />
         <View className="mt-2">
           <AppButton label="Reset defaults" onPress={handleResetDefaults} variant="ghost" iconName="refresh-outline" fullWidth />
@@ -177,4 +206,4 @@ export default function SettingsScreen(): React.ReactElement {
       </ScrollView>
     </SafeAreaView>
   );
-}
+          }
