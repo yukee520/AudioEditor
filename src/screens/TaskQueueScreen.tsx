@@ -10,7 +10,7 @@ import type { LocalJob } from '@/store/useJobStore';
 import type { RemoteJobStatus, JobMode } from '@/api/jobs';
 import { useJobStore } from '@/store/useJobStore';
 import { listJobs, deleteJob } from '@/api/jobs';
-import { getServiceJobs, type ServiceJob } from '@/services/uploadService';
+import { getServiceJobs, removeServiceJob, type ServiceJob } from '@/services/uploadService';
 import { useAppTheme } from '@/hooks/useAppTheme';
 import { getErrorMessage } from '@/utils/error';
 import { formatRelativeTime } from '@/utils/format';
@@ -88,13 +88,12 @@ export default function TaskQueueScreen(): React.ReactElement {
 
   const syncOnce = useCallback(async () => {
     try {
-      // 1. 读原生服务的结果（后台任务）
       const serviceJobs = await getServiceJobs();
+      console.log('[TaskQueue] serviceJobs =', JSON.stringify(serviceJobs));
       for (const sj of serviceJobs) {
-        const local = jobs.find((j) => j.jobId === sj.jobId);
+        const local = jobs.find((j) => j.jobId === sj.jobId || j.jobId === sj.localJobId);
         const mappedStatus = mapServiceStatus(sj.status);
         if (!local) {
-          // 服务里存在但 store 里没有（比如 App 被关闭后重开）
           upsertJob({
             jobId: sj.jobId,
             fileName: `Job ${sj.jobId}`,
@@ -117,7 +116,7 @@ export default function TaskQueueScreen(): React.ReactElement {
           sj.accompanimentUrl !== local.accompanimentUrl ||
           sj.error !== local.error
         ) {
-          updateJob(sj.jobId, {
+          updateJob(local.jobId, {
             status: mappedStatus,
             vocalsUrl: sj.vocalsUrl,
             accompanimentUrl: sj.accompanimentUrl,
@@ -126,18 +125,12 @@ export default function TaskQueueScreen(): React.ReactElement {
         }
       }
 
-      // 2. 同时轮询后端（兜底）
       try {
         const remoteJobs = await listJobs();
         for (const remote of remoteJobs) {
           const local = jobs.find((j) => j.jobId === remote.jobId);
-          if (!local) continue;
-          // 如果本地服务已经给了 review_ready，就不覆盖
-          if (local.status === 'review_ready') continue;
-          if (
-            remote.status !== local.status ||
-            remote.outputUrl !== local.outputUrl
-          ) {
+          if (!local || local.status === 'review_ready') continue;
+          if (remote.status !== local.status || remote.outputUrl !== local.outputUrl) {
             updateJob(remote.jobId, {
               status: remote.status,
               outputUrl: remote.outputUrl,
@@ -145,9 +138,7 @@ export default function TaskQueueScreen(): React.ReactElement {
             });
           }
         }
-      } catch {
-        // 后端不可达时忽略，保留服务结果
-      }
+      } catch {}
 
       setSyncError(null);
     } catch (e) {
@@ -184,6 +175,7 @@ export default function TaskQueueScreen(): React.ReactElement {
         onPress: () => {
           void (async () => {
             try { await deleteJob(job.jobId); } catch {}
+            try { await removeServiceJob(job.jobId); } catch {}
             removeJob(job.jobId);
             Toast.show({ type: 'success', text1: 'Task deleted' });
           })();
