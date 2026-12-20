@@ -44,9 +44,7 @@ class UploadServiceModule(reactContext: ReactApplicationContext) :
                 val value = prefs.getString(key, null) ?: continue
                 val obj = JSONObject(value)
                 val alias = aliasPrefs.getString(key, null)
-                if (alias != null) {
-                    obj.put("localJobId", alias)
-                }
+                if (alias != null) obj.put("localJobId", alias)
                 result.put(obj)
             }
             promise.resolve(result.toString())
@@ -61,23 +59,40 @@ class UploadServiceModule(reactContext: ReactApplicationContext) :
             val prefs = reactApplicationContext.getSharedPreferences("upload_service_jobs", Context.MODE_PRIVATE)
             val aliasPrefs = reactApplicationContext.getSharedPreferences("upload_service_job_aliases", Context.MODE_PRIVATE)
 
-            // 如果 jobId 是 localJobId，先从 alias 表找到 remoteJobId
             var targetKey = jobId
             val mapped = aliasPrefs.getString(jobId, null)
-            if (mapped != null) {
-                targetKey = mapped
-            }
+            if (mapped != null) targetKey = mapped
 
             prefs.edit().remove(jobId).remove(targetKey).apply()
             aliasPrefs.edit().remove(jobId).apply()
 
-            // 删掉本地文件
             val dir = java.io.File(reactApplicationContext.filesDir, "job_$targetKey")
             if (dir.exists()) dir.deleteRecursively()
 
             promise.resolve(true)
         } catch (e: Exception) {
             promise.reject("E_REMOVE", e.message ?: "Failed to remove job", e)
+        }
+    }
+
+    @ReactMethod
+    fun getDebugLog(promise: Promise) {
+        try {
+            val prefs = reactApplicationContext.getSharedPreferences("upload_service_debug", Context.MODE_PRIVATE)
+            promise.resolve(prefs.getString("log", "") ?: "")
+        } catch (e: Exception) {
+            promise.reject("E_LOG", e.message ?: "Failed to read log", e)
+        }
+    }
+
+    @ReactMethod
+    fun clearDebugLog(promise: Promise) {
+        try {
+            val prefs = reactApplicationContext.getSharedPreferences("upload_service_debug", Context.MODE_PRIVATE)
+            prefs.edit().putString("log", "").apply()
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("E_CLEAR", e.message ?: "Failed to clear log", e)
         }
     }
     }
