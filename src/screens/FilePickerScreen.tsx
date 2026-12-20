@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useRef, useState } from 'react';
 import { Alert, FlatList, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -40,6 +40,7 @@ export default function FilePickerScreen(): React.ReactElement {
   const [extracted, setExtracted] = useState<ExtractedInfo | null>(null);
   const [isExtracting, setIsExtracting] = useState(false);
   const [isStarting, setIsStarting] = useState(false);
+  const isStartingRef = useRef(false);
 
   const handlePick = useCallback(async () => {
     const picked = await pickAudioFiles();
@@ -73,7 +74,8 @@ export default function FilePickerScreen(): React.ReactElement {
   }, [selected]);
 
   const handleUpload = useCallback(async () => {
-    if (!selected || !extracted) return;
+    if (!selected || !extracted || isStartingRef.current) return;
+    isStartingRef.current = true;
     setIsStarting(true);
     try {
       const jobId = generateId('job');
@@ -103,6 +105,7 @@ export default function FilePickerScreen(): React.ReactElement {
     } catch (e) {
       Alert.alert('Failed to start upload', getErrorMessage(e));
     } finally {
+      isStartingRef.current = false;
       setIsStarting(false);
     }
   }, [extracted, navigation, selected, upsertJob]);
