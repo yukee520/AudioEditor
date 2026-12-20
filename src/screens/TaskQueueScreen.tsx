@@ -96,6 +96,7 @@ export default function TaskQueueScreen(): React.ReactElement {
         if (!local) {
           upsertJob({
             jobId: sj.jobId,
+            mergedId: sj.mergedId ?? null,
             fileName: `Job ${sj.jobId}`,
             sourceUri: '',
             mode: 'song' as JobMode,
@@ -114,12 +115,14 @@ export default function TaskQueueScreen(): React.ReactElement {
           mappedStatus !== local.status ||
           sj.vocalsUrl !== local.vocalsUrl ||
           sj.accompanimentUrl !== local.accompanimentUrl ||
+          (sj.mergedId ?? null) !== local.mergedId ||
           sj.error !== local.error
         ) {
           updateJob(local.jobId, {
             status: mappedStatus,
             vocalsUrl: sj.vocalsUrl,
             accompanimentUrl: sj.accompanimentUrl,
+            mergedId: sj.mergedId ?? local.mergedId,
             error: sj.error,
           });
         }
@@ -174,9 +177,7 @@ export default function TaskQueueScreen(): React.ReactElement {
         text: 'Delete', style: 'destructive',
         onPress: () => {
           void (async () => {
-            try {
-              await removeServiceJob(job.jobId);
-            } catch {}
+            try { await removeServiceJob(job.jobId); } catch {}
             removeJob(job.jobId);
             Toast.show({ type: 'success', text1: 'Task deleted' });
           })();
