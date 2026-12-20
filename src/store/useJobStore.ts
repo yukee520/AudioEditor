@@ -6,6 +6,7 @@ import type { TimeRange } from '@/types/narration';
 
 export interface LocalJob {
   jobId: string;
+  mergedId: string | null;
   fileName: string;
   sourceUri: string;
   mode: JobMode;
