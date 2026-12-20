@@ -84,6 +84,7 @@ export default function FilePickerScreen(): React.ReactElement {
 
       upsertJob({
         jobId,
+        mergedId: null,
         fileName: selected.name,
         sourceUri: selected.uri,
         mode: 'song',
