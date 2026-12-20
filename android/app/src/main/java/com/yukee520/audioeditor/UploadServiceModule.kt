@@ -38,14 +38,46 @@ class UploadServiceModule(reactContext: ReactApplicationContext) :
     fun getJobs(promise: Promise) {
         try {
             val prefs = reactApplicationContext.getSharedPreferences("upload_service_jobs", Context.MODE_PRIVATE)
+            val aliasPrefs = reactApplicationContext.getSharedPreferences("upload_service_job_aliases", Context.MODE_PRIVATE)
             val result = JSONArray()
             for (key in prefs.all.keys) {
                 val value = prefs.getString(key, null) ?: continue
-                result.put(JSONObject(value))
+                val obj = JSONObject(value)
+                val alias = aliasPrefs.getString(key, null)
+                if (alias != null) {
+                    obj.put("localJobId", alias)
+                }
+                result.put(obj)
             }
             promise.resolve(result.toString())
         } catch (e: Exception) {
             promise.reject("E_READ", e.message ?: "Failed to read jobs", e)
         }
     }
-}
+
+    @ReactMethod
+    fun removeJob(jobId: String, promise: Promise) {
+        try {
+            val prefs = reactApplicationContext.getSharedPreferences("upload_service_jobs", Context.MODE_PRIVATE)
+            val aliasPrefs = reactApplicationContext.getSharedPreferences("upload_service_job_aliases", Context.MODE_PRIVATE)
+
+            // 如果 jobId 是 localJobId，先从 alias 表找到 remoteJobId
+            var targetKey = jobId
+            val mapped = aliasPrefs.getString(jobId, null)
+            if (mapped != null) {
+                targetKey = mapped
+            }
+
+            prefs.edit().remove(jobId).remove(targetKey).apply()
+            aliasPrefs.edit().remove(jobId).apply()
+
+            // 删掉本地文件
+            val dir = java.io.File(reactApplicationContext.filesDir, "job_$targetKey")
+            if (dir.exists()) dir.deleteRecursively()
+
+            promise.resolve(true)
+        } catch (e: Exception) {
+            promise.reject("E_REMOVE", e.message ?: "Failed to remove job", e)
+        }
+    }
+    }
