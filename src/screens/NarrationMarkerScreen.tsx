@@ -11,6 +11,7 @@ import type { RootStackParamList } from '@/types/navigation';
 import type { TimeRange } from '@/types/narration';
 import type { AutoSpeechRange } from '@/api/jobs';
 import { muteAndMix } from '@/api/tasks';
+import { removeServiceJob } from '@/services/uploadService';
 import { getErrorMessage } from '@/utils/error';
 import { useJobStore } from '@/store/useJobStore';
 import ScreenHeader from '@/components/ScreenHeader';
@@ -133,6 +134,12 @@ export default function NarrationMarkerScreen(): React.ReactElement {
         outputUrl: result.outputUrl,
         ranges: allRanges,
       });
+      try {
+        await removeServiceJob(jobId);
+        if (job.mergedId) {
+          await removeServiceJob(job.mergedId);
+        }
+      } catch {}
       Toast.show({ type: 'success', text1: 'Complete', text2: 'Final audio saved.' });
       navigation.goBack();
     } catch (e) {
