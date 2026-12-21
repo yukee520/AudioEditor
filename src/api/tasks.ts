@@ -1,10 +1,25 @@
-
 import { apiClient } from '@/api/client';
 import type { JobMode } from '@/api/jobs';
 import type { TimeRange } from '@/types/narration';
 
-export interface SeparateResult { jobId: string; }
-export interface FinalizeResult { outputUrl: string; }
+export interface SeparateResult {
+  jobId: string;
+}
+
+export interface FinalizeResult {
+  outputUrl: string;
+}
+
+export interface TranscribeSegment {
+  startMs: number;
+  endMs: number;
+  text: string;
+}
+
+export interface TranscribeResult {
+  segments: TranscribeSegment[];
+  language: string;
+}
 
 function absoluteUrl(path: string): string {
   if (path.startsWith('http')) return path;
@@ -44,4 +59,16 @@ export async function muteAndMix(
     timeout: 300000,
   });
   return { outputUrl: absoluteUrl(response.data.outputUrl) };
+}
+
+export async function transcribeAudio(jobId: string): Promise<TranscribeResult> {
+  const response = await apiClient.post<TranscribeResult>(
+    '/api/transcribe',
+    { jobId },
+    { timeout: 600000 },
+  );
+  return {
+    segments: response.data.segments ?? [],
+    language: response.data.language ?? 'unknown',
+  };
 }
