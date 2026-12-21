@@ -89,9 +89,9 @@ export default function TaskQueueScreen(): React.ReactElement {
   const syncOnce = useCallback(async () => {
     try {
       const serviceJobs = await getServiceJobs();
-      console.log('[TaskQueue] serviceJobs =', JSON.stringify(serviceJobs));
       for (const sj of serviceJobs) {
         const local = jobs.find((j) => j.jobId === sj.jobId || j.jobId === sj.localJobId);
+        if (local?.status === 'completed') continue;
         const mappedStatus = mapServiceStatus(sj.status);
         if (!local) {
           upsertJob({
@@ -132,7 +132,7 @@ export default function TaskQueueScreen(): React.ReactElement {
         const remoteJobs = await listJobs();
         for (const remote of remoteJobs) {
           const local = jobs.find((j) => j.jobId === remote.jobId);
-          if (!local || local.status === 'review_ready') continue;
+          if (!local || local.status === 'review_ready' || local.status === 'completed') continue;
           if (remote.status !== local.status || remote.outputUrl !== local.outputUrl) {
             updateJob(remote.jobId, {
               status: remote.status,
@@ -178,6 +178,9 @@ export default function TaskQueueScreen(): React.ReactElement {
         onPress: () => {
           void (async () => {
             try { await removeServiceJob(job.jobId); } catch {}
+            if (job.mergedId) {
+              try { await removeServiceJob(job.mergedId); } catch {}
+            }
             removeJob(job.jobId);
             Toast.show({ type: 'success', text1: 'Task deleted' });
           })();
@@ -299,4 +302,4 @@ export default function TaskQueueScreen(): React.ReactElement {
       />
     </SafeAreaView>
   );
-}
+      }
