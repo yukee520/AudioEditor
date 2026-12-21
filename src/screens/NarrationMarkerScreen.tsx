@@ -10,7 +10,7 @@ import Ionicons from 'react-native-vector-icons/Ionicons';
 import type { RootStackParamList } from '@/types/navigation';
 import type { TimeRange } from '@/types/narration';
 import type { AutoSpeechRange } from '@/api/jobs';
-import { muteAndMix } from '@/api/tasks';
+import { muteAndMix, transcribeAudio, type TranscribeSegment } from '@/api/tasks';
 import { removeServiceJob } from '@/services/uploadService';
 import { getErrorMessage } from '@/utils/error';
 import { useJobStore } from '@/store/useJobStore';
@@ -31,6 +31,11 @@ interface ReviewSegment extends TimeRange {
 }
 type PlayMode = 'vocals' | 'full';
 
+interface TextSegment extends TranscribeSegment {
+  id: string;
+  muted: boolean;
+}
+
 export default function NarrationMarkerScreen(): React.ReactElement {
   const navigation = useNavigation<Nav>();
   const route = useRoute<Route>();
@@ -39,7 +44,9 @@ export default function NarrationMarkerScreen(): React.ReactElement {
   const job = useJobStore((s) => s.getJob(jobId));
 
   const [segments, setSegments] = useState<ReviewSegment[]>([]);
+  const [textSegments, setTextSegments] = useState<TextSegment[]>([]);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
   const [markStart, setMarkStart] = useState<number | null>(null);
   const [markKind, setMarkKind] = useState<SegmentKind>('narration');
   const [seekingValue, setSeekingValue] = useState<number | null>(null);
@@ -114,6 +121,60 @@ export default function NarrationMarkerScreen(): React.ReactElement {
 
   const handleRemove = useCallback((id: string) => {
     setSegments((prev) => prev.filter((s) => s.id !== id));
+  }, []);
+
+  const handleTranscribe = useCallback(async () => {
+    if (!job) return;
+    const mixId = job.mergedId ?? job.jobId;
+    setIsTranscribing(true);
+    try {
+      const result = await transcribeAudio(mixId);
+      const mapped: TextSegment[] = result.segments.map((seg, i) => ({
+        ...seg,
+        id: `text_${i}`,
+        muted: false,
+      }));
+      setTextSegments(mapped);
+      if (mapped.length === 0) {
+        Toast.show({ type: 'info', text1: 'No text detected' });
+      } else {
+        Toast.show({
+          type: 'success',
+          text1: `Transcribed ${mapped.length} segments`,
+          text2: `Language: ${result.language}`,
+        });
+      }
+    } catch (e) {
+      Toast.show({ type: 'error', text1: 'Transcription failed', text2: getErrorMessage(e) });
+    } finally {
+      setIsTranscribing(false);
+    }
+  }, [job]);
+
+  const handleToggleTextSegment = useCallback((id: string) => {
+    setTextSegments((prev) =>
+      prev.map((seg) => {
+        if (seg.id !== id) return seg;
+        const nextMuted = !seg.muted;
+        if (nextMuted) {
+          setSegments((current) => {
+            const exists = current.some((s) => s.id === id);
+            if (exists) return current;
+            const newSeg: ReviewSegment = {
+              id,
+              startMs: seg.startMs,
+              endMs: seg.endMs,
+              kind: 'narration',
+              isAutoDetected: false,
+            };
+            return [...current, newSeg].sort((a, b) => a.startMs - b.startMs);
+          });
+        } else {
+          setSegments((current) => current.filter((s) => s.id !== id));
+        }
+        return { ...seg, muted: nextMuted };
+      }),
+    );
   }, []);
 
   const handleConfirm = useCallback(async () => {
@@ -227,6 +288,16 @@ export default function NarrationMarkerScreen(): React.ReactElement {
             </Text>
           </View>
         )}
+
+        <View className="mt-3">
+          <AppButton
+            label={isTranscribing ? 'Transcribing…' : 'Transcribe to text'}
+            onPress={() => void handleTranscribe()}
+            iconName="text-outline"
+            variant="secondary"
+            fullWidth
+          />
+        </View>
       </AppCard>
 
       <SectionHeader title={`Segments (${segments.length})`} />
@@ -235,6 +306,46 @@ export default function NarrationMarkerScreen(): React.ReactElement {
 
   const renderFooter = () => (
     <View className="pt-6">
+      {textSegments.length > 0 && (
+        <View className="mb-6">
+          <Text className="text-sm font-semibold uppercase tracking-wide text-muted dark:text-dark-muted px-1 mb-2">
+            Transcribed text (tap to mute/unmute)
+          </Text>
+          {textSegments.map((seg) => (
+            <Pressable
+              key={seg.id}
+              onPress={() => handleToggleTextSegment(seg.id)}
+              className={[
+                'flex-row items-center border rounded-xl p-3 mb-2 active:opacity-80',
+                seg.muted
+                  ? 'bg-danger/10 dark:bg-danger/20 border-danger dark:border-danger'
+                  : 'bg-card dark:bg-dark-card border-border dark:border-dark-border',
+              ].join(' ')}
+            >
+              <Ionicons
+                name={seg.muted ? 'checkbox' : 'square-outline'}
+                size={20}
+                color={seg.muted ? '#EF4444' : '#64748B'}
+                style={{ marginRight: 8 }}
+              />
+              <View className="flex-1">
+                <Text className="text-xs text-muted dark:text-dark-muted mb-0.5">
+                  {fmt(seg.startMs / 1000)} – {fmt(seg.endMs / 1000)}
+                </Text>
+                <Text
+                  className={[
+                    'text-sm',
+                    seg.muted ? 'text-danger dark:text-danger line-through' : 'text-text dark:text-dark-text',
+                  ].join(' ')}
+                >
+                  {seg.text || '(empty)'}
+                </Text>
+              </View>
+            </Pressable>
+          ))}
+        </View>
+      )}
+
       <AppButton
         label="Confirm & Mix"
         onPress={() => void handleConfirm()}
@@ -256,7 +367,7 @@ export default function NarrationMarkerScreen(): React.ReactElement {
         ListFooterComponent={renderFooter}
         ListEmptyComponent={
           <Text className="text-sm text-muted dark:text-dark-muted text-center mt-4">
-            No segments marked. Tap the flag to add narration or breath segments.
+            No segments marked. Tap the flag to add narration or breath segments, or tap Transcribe to text.
           </Text>
         }
         renderItem={({ item }) => (
@@ -288,7 +399,7 @@ export default function NarrationMarkerScreen(): React.ReactElement {
           </View>
         )}
       />
-      <LoadingOverlay visible={isProcessing} message="Mixing and normalizing…" />
+      <LoadingOverlay visible={isProcessing || isTranscribing} message={isTranscribing ? 'Transcribing audio to text…' : 'Mixing and normalizing…'} />
     </SafeAreaView>
   );
       }
