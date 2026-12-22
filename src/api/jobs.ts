@@ -6,6 +6,7 @@ export type RemoteJobStatus =
   | 'suppressing_breath'
   | 'normalizing'
   | 'detecting_speech'
+  | 'transcribing'
   | 'review_ready'
   | 'mixing'
   | 'completed'
@@ -18,6 +19,12 @@ export interface AutoSpeechRange {
   endMs: number;
 }
 
+export interface TranscriptSegment {
+  startMs: number;
+  endMs: number;
+  text: string;
+}
+
 export interface RemoteJob {
   jobId: string;
   fileName: string | null;
@@ -28,12 +35,15 @@ export interface RemoteJob {
   fullMixUrl: string | null;
   outputUrl: string | null;
   autoSpeechRanges: AutoSpeechRange[];
+  transcript: TranscriptSegment[];
   error: string | null;
   createdAt: number | null;
   updatedAt: number | null;
 }
 
-interface JobsListResponse { tasks: RemoteJob[]; }
+interface JobsListResponse {
+  tasks: RemoteJob[];
+}
 
 function absoluteUrl(path: string | null): string | null {
   if (!path) return null;
@@ -51,6 +61,7 @@ function normalizeJob(job: RemoteJob): RemoteJob {
     fullMixUrl: absoluteUrl(job.fullMixUrl),
     outputUrl: absoluteUrl(job.outputUrl),
     autoSpeechRanges: job.autoSpeechRanges ?? [],
+    transcript: job.transcript ?? [],
   };
 }
 
