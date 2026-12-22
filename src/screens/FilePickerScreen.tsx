@@ -94,6 +94,7 @@ export default function FilePickerScreen(): React.ReactElement {
         fullMixUrl: null,
         outputUrl: null,
         autoSpeechRanges: [],
+        transcript: [],
         error: null,
         ranges: [],
         createdAt: now,
