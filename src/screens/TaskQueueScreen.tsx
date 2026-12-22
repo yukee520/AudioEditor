@@ -92,7 +92,9 @@ export default function TaskQueueScreen(): React.ReactElement {
     try {
       const serviceJobs = await getServiceJobs();
       for (const sj of serviceJobs) {
-        const local = jobs.find((j) => j.jobId === sj.jobId || j.jobId === sj.localJobId);
+        const local = jobs.find(
+          (j) => j.jobId === sj.jobId || j.jobId === sj.localJobId || j.mergedId === sj.jobId,
+        );
         if (local?.status === 'completed') continue;
         const mappedStatus = mapServiceStatus(sj.status);
         if (!local) {
@@ -134,9 +136,11 @@ export default function TaskQueueScreen(): React.ReactElement {
       try {
         const remoteJobs = await listJobs();
         for (const remote of remoteJobs) {
-          const local = jobs.find((j) => j.jobId === remote.jobId);
+          const local = jobs.find(
+            (j) => j.jobId === remote.jobId || j.mergedId === remote.jobId,
+          );
           if (!local) continue;
-          if (local.status === 'completed' || local.status === 'review_ready') continue;
+          if (local.status === 'completed') continue;
           const remoteTranscriptLen = remote.transcript?.length ?? 0;
           const localTranscriptLen = local.transcript?.length ?? 0;
           if (
@@ -144,7 +148,7 @@ export default function TaskQueueScreen(): React.ReactElement {
             remote.outputUrl !== local.outputUrl ||
             remoteTranscriptLen !== localTranscriptLen
           ) {
-            updateJob(remote.jobId, {
+            updateJob(local.jobId, {
               status: remote.status,
               outputUrl: remote.outputUrl,
               error: remote.error,
