@@ -31,10 +31,11 @@ function statusToProgress(status: string): number {
     case 'separating': return 40;
     case 'suppressing_breath': return 60;
     case 'detecting_speech': return 70;
+    case 'transcribing': return 85;
     case 'review_ready':
-    case 'separated': return 80;
+    case 'separated': return 90;
     case 'normalizing': return 60;
-    case 'mixing': return 90;
+    case 'mixing': return 95;
     case 'completed': return 100;
     case 'failed': return 100;
     default: return 0;
@@ -48,6 +49,7 @@ function statusToLabel(status: string): string {
     case 'separating': return 'Separating stems';
     case 'suppressing_breath': return 'Suppressing breath';
     case 'detecting_speech': return 'Detecting narration';
+    case 'transcribing': return 'Transcribing speech';
     case 'review_ready':
     case 'separated': return 'Ready to review';
     case 'normalizing': return 'Normalizing voice';
@@ -106,6 +108,7 @@ export default function TaskQueueScreen(): React.ReactElement {
             fullMixUrl: null,
             outputUrl: null,
             autoSpeechRanges: [],
+            transcript: [],
             error: sj.error,
             ranges: [],
             createdAt: sj.updatedAt,
@@ -132,12 +135,20 @@ export default function TaskQueueScreen(): React.ReactElement {
         const remoteJobs = await listJobs();
         for (const remote of remoteJobs) {
           const local = jobs.find((j) => j.jobId === remote.jobId);
-          if (!local || local.status === 'review_ready' || local.status === 'completed') continue;
-          if (remote.status !== local.status || remote.outputUrl !== local.outputUrl) {
+          if (!local) continue;
+          if (local.status === 'completed' || local.status === 'review_ready') continue;
+          const remoteTranscriptLen = remote.transcript?.length ?? 0;
+          const localTranscriptLen = local.transcript?.length ?? 0;
+          if (
+            remote.status !== local.status ||
+            remote.outputUrl !== local.outputUrl ||
+            remoteTranscriptLen !== localTranscriptLen
+          ) {
             updateJob(remote.jobId, {
               status: remote.status,
               outputUrl: remote.outputUrl,
               error: remote.error,
+              transcript: remote.transcript ?? local.transcript,
             });
           }
         }
