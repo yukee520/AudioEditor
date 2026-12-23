@@ -92,9 +92,8 @@ class UploadService : Service() {
         if (chunkDir.exists()) chunkDir.deleteRecursively()
         chunkDir.mkdirs()
 
-        logDebug("splitting into ${chunkSec}s chunks …")
         val chunks = splitAudioIntoChunks(audioPath, chunkDir.path, chunkSec)
-        logDebug("split returned ${chunks.size} chunks")
+        logDebug("split into ${chunks.size} chunks")
         for ((i, c) in chunks.withIndex()) {
             val f = File(c)
             logDebug("chunk[$i] ${f.name} size=${f.length()}")
@@ -109,13 +108,12 @@ class UploadService : Service() {
             chunkIdx++
             val chunkFile = File(chunk)
             if (!chunkFile.exists() || chunkFile.length() < 1024) {
-                logDebug("chunk $chunkIdx is empty or missing: ${chunkFile.length()}")
+                logDebug("chunk $chunkIdx is empty or missing")
                 continue
             }
             val progress = 5 + (chunkIdx * 50 / chunks.size)
             updateNotification("Uploading chunk $chunkIdx/${chunks.size}…", progress)
 
-            logDebug("uploading chunk $chunkIdx/${chunks.size} size=${chunkFile.length()}")
             val formBody = MultipartBody.Builder()
                 .setType(MultipartBody.FORM)
                 .addFormDataPart("file", chunkFile.name, chunkFile.asRequestBody("audio/mp4".toMediaType()))
@@ -124,7 +122,6 @@ class UploadService : Service() {
             val req = Request.Builder().url("$baseUrl/api/separate").post(formBody).build()
             val resp = client.newCall(req).execute()
             val body = resp.body?.string() ?: ""
-            logDebug("chunk $chunkIdx HTTP ${resp.code} body=${body.take(120)}")
             if (!resp.isSuccessful) {
                 throw IllegalStateException("Upload chunk $chunkIdx failed: HTTP ${resp.code}")
             }
@@ -139,7 +136,6 @@ class UploadService : Service() {
 
         saveSubJobs(localJobId, remoteJobIds)
 
-        // 轮询所有 chunk 直到 separated
         val totalChunks = remoteJobIds.size
         val separatedCount = mutableSetOf<String>()
         var attempts = 0
@@ -150,10 +146,7 @@ class UploadService : Service() {
                 val listReq = Request.Builder().url("$baseUrl/api/jobs").get().build()
                 val listResp = client.newCall(listReq).execute()
                 val listBody = listResp.body?.string() ?: ""
-                if (!listResp.isSuccessful) {
-                    logDebug("poll HTTP ${listResp.code}")
-                    continue
-                }
+                if (!listResp.isSuccessful) continue
                 val tasks = JSONObject(listBody).optJSONArray("tasks") ?: continue
                 for (rj in remoteJobIds) {
                     if (rj in separatedCount) continue
@@ -177,9 +170,7 @@ class UploadService : Service() {
             throw IllegalStateException("Timed out waiting for chunks ($separatedCount/$totalChunks)")
         }
 
-        // 调 merge
         updateNotification("Merging chunks…", 88)
-        logDebug("calling /api/merge with ${remoteJobIds.size} jobs")
         val mergePayload = JSONObject().apply {
             put("jobIds", JSONArray(remoteJobIds))
             put("name", fileName)
@@ -190,16 +181,14 @@ class UploadService : Service() {
             .build()
         val mergeResp = client.newCall(mergeReq).execute()
         val mergeBody = mergeResp.body?.string() ?: ""
-        logDebug("merge HTTP ${mergeResp.code} body=${mergeBody.take(120)}")
         if (!mergeResp.isSuccessful) {
-            throw IllegalStateException("Merge failed: HTTP ${mergeResp.code} $mergeBody")
+            throw IllegalStateException("Merge failed: HTTP ${mergeResp.code}")
         }
         val mergedId = JSONObject(mergeBody).getString("jobId")
         logDebug("merged jobId=$mergedId")
 
-        // 轮询 merge 结果
-        var mergedVocals: String? = null
-        var mergedAcc: String? = null
+        var mergedVocalsMp3: String? = null
+        var mergedAccMp3: String? = null
         var mergeAttempts = 0
         while (mergeAttempts < 60) {
             Thread.sleep(5000)
@@ -211,24 +200,24 @@ class UploadService : Service() {
             val tasks = JSONObject(listBody).optJSONArray("tasks") ?: continue
             val found = findTask(tasks, mergedId) ?: continue
             val status = if (found.isNull("status")) "" else found.optString("status", "")
-            logDebug("merge poll $mergeAttempts status=$status")
             if (status == "separated") {
-                mergedVocals = if (found.isNull("vocalsUrl")) null else found.optString("vocalsUrl", "")
-                mergedAcc = if (found.isNull("accompanimentUrl")) null else found.optString("accompanimentUrl", "")
+                mergedVocalsMp3 = if (found.isNull("vocalsUrl")) null else found.optString("vocalsUrl", "")
+                mergedAccMp3 = if (found.isNull("accompanimentUrl")) null else found.optString("accompanimentUrl", "")
                 break
             } else if (status == "failed") {
                 throw IllegalStateException("merge failed: ${found.optString("error")}")
             }
         }
-        if (mergedVocals.isNullOrEmpty() || mergedAcc.isNullOrEmpty()) {
+        if (mergedVocalsMp3.isNullOrEmpty() || mergedAccMp3.isNullOrEmpty()) {
             throw IllegalStateException("merge timed out")
         }
 
-        updateNotification("Downloading merged stems…", 95)
-        val vocalsLocal = downloadFile(mergedVocals, mergedId, "vocals.wav")
-        val accLocal = downloadFile(mergedAcc, mergedId, "accompaniment.wav")
+        updateNotification("Downloading for review…", 95)
+        val vocalsLocalMp3 = downloadFile(mergedVocalsMp3, mergedId, "vocals_review.mp3")
+        val accLocalMp3 = downloadFile(mergedAccMp3, mergedId, "acc_review.mp3")
+        logDebug("downloaded mp3s: vocals=$vocalsLocalMp3 acc=$accLocalMp3")
 
-        saveResult(localJobId, "review_ready", vocalsLocal, accLocal, null, mergedId)
+        saveResult(localJobId, "review_ready", vocalsLocalMp3, accLocalMp3, null, mergedId)
         notify("Ready to review", "$fileName is ready for narration marking.")
         logDebug("job $localJobId completed. mergedId=$mergedId")
     }
@@ -248,14 +237,12 @@ class UploadService : Service() {
             }
         }
         if (audioTrackIndex == -1 || audioFormat == null) {
-            logDebug("no audio track found in input")
             extractor.release()
             return emptyList()
         }
         val durationUs = if (audioFormat.containsKey(MediaFormat.KEY_DURATION)) {
             audioFormat.getLong(MediaFormat.KEY_DURATION)
         } else 0L
-        logDebug("splitAudioIntoChunks durationUs=$durationUs")
         extractor.selectTrack(audioTrackIndex)
 
         val chunks = mutableListOf<String>()
@@ -273,7 +260,6 @@ class UploadService : Service() {
             muxerTrackIndex = muxer!!.addTrack(audioFormat)
             muxer!!.start()
             chunks.add(outPath)
-            logDebug("started muxer for chunk $chunkIndex -> $outPath")
         }
 
         startMuxer()
@@ -284,7 +270,6 @@ class UploadService : Service() {
             if (sampleSize < 0) break
             val ptsUs = extractor.sampleTime
             if (ptsUs >= currentEndUs) {
-                logDebug("chunk $chunkIndex wrote $sampleCount samples")
                 muxer?.stop()
                 muxer?.release()
                 chunkIndex++
@@ -302,7 +287,6 @@ class UploadService : Service() {
             extractor.advance()
             sampleCount++
         }
-        logDebug("chunk $chunkIndex wrote $sampleCount samples (final)")
         muxer?.stop()
         muxer?.release()
         extractor.release()
