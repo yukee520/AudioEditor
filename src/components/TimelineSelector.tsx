@@ -56,7 +56,7 @@ export default function TimelineSelector({
   const [marking, setMarking] = useState<{ startMs: number } | null>(null);
   const [markKind, setMarkKind] = useState<'narration' | 'breath'>('narration');
 
-  const screenWidth = Dimensions.get('window').width - 32; // card padding
+  const screenWidth = Dimensions.get('window').width - 32;
   const visibleSpanMs = useMemo(() => {
     if (durationMs <= 0) return 1000;
     return durationMs / zoom;
@@ -88,6 +88,7 @@ export default function TimelineSelector({
   });
 
   const panGesture = Gesture.Pan()
+    .runOnJS(true)
     .onBegin((e) => {
       const x = e.x;
       const ms = xToMs(x);
@@ -255,7 +256,6 @@ export default function TimelineSelector({
             className="bg-background dark:bg-dark-bg rounded-xl border border-border dark:border-dark-border overflow-hidden"
           >
             <Svg width={screenWidth} height={TIMELINE_HEIGHT}>
-              {/* background grid lines */}
               {ticks.map((ms) => {
                 const x = msToX(ms);
                 if (x < -1 || x > screenWidth + 1) return null;
@@ -270,7 +270,6 @@ export default function TimelineSelector({
                 );
               })}
 
-              {/* segments */}
               {segments.map((seg) => {
                 const sx = msToX(seg.startMs);
                 const ex = msToX(seg.endMs);
@@ -289,7 +288,6 @@ export default function TimelineSelector({
                       fill={fill}
                       opacity={isSelected ? 0.85 : 0.55}
                     />
-                    {/* start handle */}
                     <Rect
                       x={sx - HANDLE_WIDTH / 2}
                       y={SEGMENT_BAR_TOP - 4}
@@ -298,7 +296,6 @@ export default function TimelineSelector({
                       rx={3}
                       fill={fill}
                     />
-                    {/* end handle */}
                     <Rect
                       x={ex - HANDLE_WIDTH / 2}
                       y={SEGMENT_BAR_TOP - 4}
@@ -323,7 +320,6 @@ export default function TimelineSelector({
                 );
               })}
 
-              {/* tick labels */}
               {ticks.map((ms) => {
                 const x = msToX(ms);
                 if (x < 0 || x > screenWidth - 30) return null;
@@ -340,7 +336,6 @@ export default function TimelineSelector({
                 );
               })}
 
-              {/* playhead */}
               {showPlayhead ? (
                 <Line
                   x1={playheadX} y1={0} x2={playheadX} y2={TIMELINE_HEIGHT}
@@ -352,7 +347,6 @@ export default function TimelineSelector({
         </GestureDetector>
       </View>
 
-      {/* Controls */}
       <View className="flex-row items-center justify-between mb-2">
         <View className="flex-row items-center gap-2">
           <Pressable
@@ -402,7 +396,6 @@ export default function TimelineSelector({
         </View>
       </View>
 
-      {/* Mark controls */}
       <View className="flex-row items-center justify-between mb-2">
         <View className="flex-row gap-2">
           <Pressable
