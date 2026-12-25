@@ -19,7 +19,7 @@ import AppCard from '@/components/AppCard';
 import AppButton from '@/components/AppButton';
 import SectionHeader from '@/components/SectionHeader';
 import LoadingOverlay from '@/components/LoadingOverlay';
-import TimelineSelector from '@/components/TimelineSelector';
+import TimelineSelector, { type TimelineSegment } from '@/components/TimelineSelector';
 
 type Nav = NativeStackNavigationProp<RootStackParamList, 'NarrationMarker'>;
 type Route = RouteProp<RootStackParamList, 'NarrationMarker'>;
@@ -60,7 +60,8 @@ export default function NarrationMarkerScreen(): React.ReactElement {
       try {
         await TrackPlayer.reset();
         await TrackPlayer.add({ id: jobId, url: vocalsUrl, title: audioFile.name, artist: 'Vocals' });
-      } catch (e) { console.log('player error', e); }
+        console.log('[NM] player loaded', vocalsUrl);
+      } catch (e) { console.log('[NM] player error', e); }
     };
     void load();
   }, [jobId, vocalsUrl, audioFile.name]);
@@ -78,8 +79,9 @@ export default function NarrationMarkerScreen(): React.ReactElement {
   }, [job]);
 
   useEffect(() => {
-    setCurrentMs(Math.round(progress.position * 1000));
-    if (progress.duration > 0) {
+    const posMs = Number.isFinite(progress.position) ? Math.round(progress.position * 1000) : 0;
+    setCurrentMs(posMs);
+    if (Number.isFinite(progress.duration) && progress.duration > 0) {
       setDurationMs(Math.round(progress.duration * 1000));
     }
   }, [progress.position, progress.duration]);
@@ -105,7 +107,7 @@ export default function NarrationMarkerScreen(): React.ReactElement {
     Toast.show({ type: 'success', text1: `Added ${kind} segment` });
   }, []);
 
-  const handleUpdateSegment = useCallback((id: string, patch: Partial<ReviewSegment>) => {
+  const handleUpdateSegment = useCallback((id: string, patch: Partial<TimelineSegment>) => {
     setSegments((prev) =>
       prev.map((s) => (s.id === id ? { ...s, ...patch } : s)),
     );
@@ -121,13 +123,16 @@ export default function NarrationMarkerScreen(): React.ReactElement {
       return;
     }
     const mixId = job.mergedId ?? job.jobId;
+    console.log('[NM] handleConfirm start, mixId =', mixId);
     setIsProcessing(true);
     try {
       const narrationRanges = segments.filter((s) => s.kind === 'narration').map(({ id, startMs, endMs }) => ({ id, startMs, endMs }));
       const breathRanges = segments.filter((s) => s.kind === 'breath').map(({ id, startMs, endMs }) => ({ id, startMs, endMs }));
 
       const allRanges = [...narrationRanges, ...breathRanges];
+      console.log('[NM] allRanges =', JSON.stringify(allRanges));
       const result = await muteAndMix(mixId, allRanges, true);
+      console.log('[NM] muteAndMix result =', JSON.stringify(result));
       updateJob(jobId, {
         status: 'completed',
         outputUrl: result.outputUrl,
@@ -146,8 +151,10 @@ export default function NarrationMarkerScreen(): React.ReactElement {
         }
       } catch {}
       Toast.show({ type: 'success', text1: 'Complete', text2: 'Final audio saved.' });
+      console.log('[NM] navigating back');
       navigation.goBack();
     } catch (e) {
+      console.log('[NM] handleConfirm error =', String(e));
       Toast.show({ type: 'error', text1: 'Failed', text2: getErrorMessage(e) });
     } finally {
       setIsProcessing(false);
@@ -232,7 +239,7 @@ export default function NarrationMarkerScreen(): React.ReactElement {
         ListFooterComponent={renderFooter}
         ListEmptyComponent={
           <Text className="text-sm text-muted dark:text-dark-muted text-center mt-4">
-            No segments marked. Use the timeline below to mark narration or breath segments.
+            No segments marked. Use the timeline above to mark narration or breath segments.
           </Text>
         }
         renderItem={({ item }) => (
