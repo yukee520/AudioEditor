@@ -53,14 +53,17 @@ export default function TimelineSelector({
   const [zoom, setZoom] = useState<ZoomLevel>(1);
   const [viewStartMs, setViewStartMs] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [marking, setMarking] = useState<{ startMs: number } | null>(null);
+  const [markingStart, setMarkingStart] = useState<number | null>(null);
   const [markKind, setMarkKind] = useState<'narration' | 'breath'>('narration');
 
   const screenWidth = Dimensions.get('window').width - 32;
+  const safeDuration = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0;
+  const safeCurrent = Number.isFinite(currentMs) ? Math.max(0, Math.min(currentMs, safeDuration)) : 0;
+
   const visibleSpanMs = useMemo(() => {
-    if (durationMs <= 0) return 1000;
-    return durationMs / zoom;
-  }, [durationMs, zoom]);
+    if (safeDuration <= 0) return 1000;
+    return safeDuration / zoom;
+  }, [safeDuration, zoom]);
 
   const msToX = useCallback(
     (ms: number): number => {
@@ -73,9 +76,9 @@ export default function TimelineSelector({
   const xToMs = useCallback(
     (x: number): number => {
       const rel = (x / screenWidth) * visibleSpanMs;
-      return Math.max(0, Math.min(durationMs, viewStartMs + rel));
+      return Math.max(0, Math.min(safeDuration, viewStartMs + rel));
     },
-    [durationMs, screenWidth, viewStartMs, visibleSpanMs],
+    [safeDuration, screenWidth, viewStartMs, visibleSpanMs],
   );
 
   const dragRef = useRef<DragState>({
@@ -138,19 +141,16 @@ export default function TimelineSelector({
         return;
       }
       if (st.mode === 'handle-start' && st.segmentId) {
-        const newStart = Math.min(
-          xToMs(e.x),
-          st.origEndMs - MIN_SEGMENT_MS,
-        );
+        const newStart = Math.min(xToMs(e.x), st.origEndMs - MIN_SEGMENT_MS);
         onUpdateSegment(st.segmentId, { startMs: Math.max(0, newStart) });
       } else if (st.mode === 'handle-end' && st.segmentId) {
         const newEnd = Math.max(xToMs(e.x), st.origStartMs + MIN_SEGMENT_MS);
-        onUpdateSegment(st.segmentId, { endMs: Math.min(durationMs, newEnd) });
+        onUpdateSegment(st.segmentId, { endMs: Math.min(safeDuration, newEnd) });
       } else if (st.mode === 'move' && st.segmentId) {
         const dxMs = xToMs(e.x) - xToMs(st.startX);
         const segLen = st.origEndMs - st.origStartMs;
         let newStart = st.origStartMs + dxMs;
-        newStart = Math.max(0, Math.min(durationMs - segLen, newStart));
+        newStart = Math.max(0, Math.min(safeDuration - segLen, newStart));
         onUpdateSegment(st.segmentId, {
           startMs: newStart,
           endMs: newStart + segLen,
@@ -166,24 +166,24 @@ export default function TimelineSelector({
     if (idx < ZOOM_LEVELS.length - 1) {
       const nextZoom = ZOOM_LEVELS[idx + 1];
       const centerMs = viewStartMs + visibleSpanMs / 2;
-      const newSpan = durationMs / nextZoom;
-      const newStart = Math.max(0, Math.min(durationMs - newSpan, centerMs - newSpan / 2));
+      const newSpan = safeDuration / nextZoom;
+      const newStart = Math.max(0, Math.min(safeDuration - newSpan, centerMs - newSpan / 2));
       setZoom(nextZoom);
       setViewStartMs(newStart);
     }
-  }, [durationMs, viewStartMs, visibleSpanMs, zoom]);
+  }, [safeDuration, viewStartMs, visibleSpanMs, zoom]);
 
   const handleZoomOut = useCallback(() => {
     const idx = ZOOM_LEVELS.indexOf(zoom);
     if (idx > 0) {
       const prevZoom = ZOOM_LEVELS[idx - 1];
       const centerMs = viewStartMs + visibleSpanMs / 2;
-      const newSpan = durationMs / prevZoom;
-      const newStart = Math.max(0, Math.min(durationMs - newSpan, centerMs - newSpan / 2));
+      const newSpan = safeDuration / prevZoom;
+      const newStart = Math.max(0, Math.min(safeDuration - newSpan, centerMs - newSpan / 2));
       setZoom(prevZoom);
       setViewStartMs(newStart);
     }
-  }, [durationMs, viewStartMs, visibleSpanMs, zoom]);
+  }, [safeDuration, viewStartMs, visibleSpanMs, zoom]);
 
   const handleFitAll = useCallback(() => {
     setZoom(1);
@@ -197,21 +197,21 @@ export default function TimelineSelector({
 
   const handlePanRight = useCallback(() => {
     const step = visibleSpanMs * 0.5;
-    setViewStartMs((prev) => Math.min(Math.max(0, durationMs - visibleSpanMs), prev + step));
-  }, [durationMs, visibleSpanMs]);
+    setViewStartMs((prev) => Math.min(Math.max(0, safeDuration - visibleSpanMs), prev + step));
+  }, [safeDuration, visibleSpanMs]);
 
   const handleStartMark = useCallback(() => {
-    if (marking === null) {
-      setMarking({ startMs: currentMs });
+    if (markingStart === null) {
+      setMarkingStart(safeCurrent);
     } else {
-      const startMs = Math.min(marking.startMs, currentMs);
-      const endMs = Math.max(marking.startMs, currentMs);
+      const startMs = Math.min(markingStart, safeCurrent);
+      const endMs = Math.max(markingStart, safeCurrent);
       if (endMs - startMs >= MIN_SEGMENT_MS) {
         onAddSegment(startMs, endMs, markKind);
       }
-      setMarking(null);
+      setMarkingStart(null);
     }
-  }, [currentMs, markKind, marking, onAddSegment]);
+  }, [markKind, markingStart, onAddSegment, safeCurrent]);
 
   const handleDeleteSelected = useCallback(() => {
     if (selectedId) {
@@ -234,12 +234,12 @@ export default function TimelineSelector({
     const start = Math.floor(viewStartMs / tickIntervalMs) * tickIntervalMs;
     const end = viewStartMs + visibleSpanMs;
     for (let ms = start; ms <= end; ms += tickIntervalMs) {
-      if (ms >= 0 && ms <= durationMs) arr.push(ms);
+      if (ms >= 0 && ms <= safeDuration) arr.push(ms);
     }
     return arr;
-  }, [durationMs, tickIntervalMs, viewStartMs, visibleSpanMs]);
+  }, [safeDuration, tickIntervalMs, viewStartMs, visibleSpanMs]);
 
-  const playheadX = msToX(currentMs);
+  const playheadX = msToX(safeCurrent);
   const showPlayhead = playheadX >= 0 && playheadX <= screenWidth;
 
   const fmt = (s: number) => `${Math.floor(s / 60)}:${Math.floor(s % 60).toString().padStart(2, '0')}`;
@@ -431,18 +431,18 @@ export default function TimelineSelector({
             onPress={handleStartMark}
             className={[
               'px-3 py-1.5 rounded-lg border flex-row items-center',
-              marking !== null
+              markingStart !== null
                 ? 'bg-danger/20 border-danger'
                 : 'bg-card dark:bg-dark-card border-border dark:border-dark-border',
             ].join(' ')}
           >
             <Ionicons
-              name={marking !== null ? 'stop-circle-outline' : 'flag-outline'}
+              name={markingStart !== null ? 'stop-circle-outline' : 'flag-outline'}
               size={14}
-              color={marking !== null ? '#EF4444' : '#64748B'}
+              color={markingStart !== null ? '#EF4444' : '#64748B'}
             />
-            <Text className={marking !== null ? 'text-xs font-semibold text-danger ml-1' : 'text-xs text-muted dark:text-dark-muted ml-1'}>
-              {marking !== null ? 'Set End' : 'Set Start'}
+            <Text className={markingStart !== null ? 'text-xs font-semibold text-danger ml-1' : 'text-xs text-muted dark:text-dark-muted ml-1'}>
+              {markingStart !== null ? 'Set End' : 'Set Start'}
             </Text>
           </Pressable>
           {selectedId ? (
@@ -456,10 +456,10 @@ export default function TimelineSelector({
         </View>
       </View>
 
-      {marking !== null ? (
+      {markingStart !== null ? (
         <View className="bg-danger/10 dark:bg-danger/20 rounded-lg px-3 py-2 mb-2">
           <Text className="text-xs text-danger dark:text-danger text-center">
-            Marking {markKind} from {fmt(marking.startMs / 1000)}. Tap Set End at the end point.
+            Marking {markKind} from {fmt(markingStart / 1000)}. Tap Set End at the end point.
           </Text>
         </View>
       ) : null}
