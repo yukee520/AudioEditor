@@ -41,6 +41,8 @@ export default function NarrationMarkerScreen(): React.ReactElement {
   const [isProcessing, setIsProcessing] = useState(false);
   const [currentMs, setCurrentMs] = useState(0);
   const [durationMs, setDurationMs] = useState(0);
+  const [markingStart, setMarkingStart] = useState<number | null>(null);
+  const [markKind, setMarkKind] = useState<SegmentKind>('narration');
   const hasLoaded = useRef(false);
 
   const progress = useProgress();
@@ -60,7 +62,6 @@ export default function NarrationMarkerScreen(): React.ReactElement {
       try {
         await TrackPlayer.reset();
         await TrackPlayer.add({ id: jobId, url: vocalsUrl, title: audioFile.name, artist: 'Vocals' });
-        console.log('[NM] player loaded', vocalsUrl);
       } catch (e) { console.log('[NM] player error', e); }
     };
     void load();
@@ -116,6 +117,20 @@ export default function NarrationMarkerScreen(): React.ReactElement {
   const handleRemoveSegment = useCallback((id: string) => {
     setSegments((prev) => prev.filter((s) => s.id !== id));
   }, []);
+
+  const handleMarkStart = useCallback(() => {
+    setMarkingStart(currentMs);
+  }, [currentMs]);
+
+  const handleMarkEnd = useCallback(() => {
+    if (markingStart === null) return;
+    const startMs = Math.min(markingStart, currentMs);
+    const endMs = Math.max(markingStart, currentMs);
+    if (endMs - startMs >= 200) {
+      handleAddSegment(startMs, endMs, markKind);
+    }
+    setMarkingStart(null);
+  }, [currentMs, handleAddSegment, markKind, markingStart]);
 
   const handleConfirm = useCallback(async () => {
     if (!job || !job.accompanimentUrl || !vocalsUrl) {
@@ -210,6 +225,65 @@ export default function NarrationMarkerScreen(): React.ReactElement {
             {fmt(currentMs / 1000)} / {fmt(durationMs / 1000)}
           </Text>
         </View>
+
+        <View className="flex-row items-center justify-between mt-3">
+          <View className="flex-row gap-2">
+            <Pressable
+              onPress={() => setMarkKind('narration')}
+              className={[
+                'px-3 py-1.5 rounded-lg border',
+                markKind === 'narration'
+                  ? 'bg-danger/20 border-danger'
+                  : 'bg-card dark:bg-dark-card border-border dark:border-dark-border',
+              ].join(' ')}
+            >
+              <Text className={markKind === 'narration' ? 'text-xs font-semibold text-danger' : 'text-xs text-muted dark:text-dark-muted'}>
+                Narration
+              </Text>
+            </Pressable>
+            <Pressable
+              onPress={() => setMarkKind('breath')}
+              className={[
+                'px-3 py-1.5 rounded-lg border',
+                markKind === 'breath'
+                  ? 'bg-warning/20 border-warning'
+                  : 'bg-card dark:bg-dark-card border-border dark:border-dark-border',
+              ].join(' ')}
+            >
+              <Text className={markKind === 'breath' ? 'text-xs font-semibold text-warning' : 'text-xs text-muted dark:text-dark-muted'}>
+                Breath
+              </Text>
+            </Pressable>
+          </View>
+
+          <View className="flex-row gap-2">
+            {markingStart === null ? (
+              <Pressable
+                onPress={handleMarkStart}
+                className="px-3 py-1.5 rounded-lg border border-border dark:border-dark-border bg-card dark:bg-dark-card flex-row items-center active:opacity-60"
+              >
+                <Ionicons name="flag-outline" size={14} color="#64748B" />
+                <Text className="text-xs text-muted dark:text-dark-muted ml-1">Set Start</Text>
+              </Pressable>
+            ) : (
+              <Pressable
+                onPress={handleMarkEnd}
+                className="px-3 py-1.5 rounded-lg border border-danger bg-danger/20 flex-row items-center active:opacity-60"
+              >
+                <Ionicons name="stop-circle-outline" size={14} color="#EF4444" />
+                <Text className="text-xs font-semibold text-danger ml-1">Set End</Text>
+              </Pressable>
+            )}
+          </View>
+        </View>
+
+        {markingStart !== null ? (
+          <View className="bg-danger/10 dark:bg-danger/20 rounded-lg px-3 py-2 mt-2">
+            <Text className="text-xs text-danger dark:text-danger text-center">
+              Marking {markKind} from {fmt(markingStart / 1000)}. Tap Set End at the end point.
+            </Text>
+          </View>
+        ) : null}
       </AppCard>
 
       <SectionHeader title={`Segments (${segments.length})`} />
