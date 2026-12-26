@@ -16,7 +16,6 @@ export interface TimelineSelectorProps {
   currentMs: number;
   segments: TimelineSegment[];
   onSeek: (ms: number) => void;
-  onAddSegment: (startMs: number, endMs: number, kind: 'narration' | 'breath') => void;
   onUpdateSegment: (id: string, patch: Partial<TimelineSegment>) => void;
   onRemoveSegment: (id: string) => void;
 }
@@ -46,19 +45,18 @@ export default function TimelineSelector({
   currentMs,
   segments,
   onSeek,
-  onAddSegment,
   onUpdateSegment,
   onRemoveSegment,
 }: TimelineSelectorProps): React.ReactElement {
   const [zoom, setZoom] = useState<ZoomLevel>(1);
   const [viewStartMs, setViewStartMs] = useState(0);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [markingStart, setMarkingStart] = useState<number | null>(null);
-  const [markKind, setMarkKind] = useState<'narration' | 'breath'>('narration');
 
   const screenWidth = Dimensions.get('window').width - 32;
   const safeDuration = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0;
-  const safeCurrent = Number.isFinite(currentMs) ? Math.max(0, Math.min(currentMs, safeDuration)) : 0;
+  const safeCurrent = Number.isFinite(currentMs)
+    ? Math.max(0, Math.min(currentMs, safeDuration))
+    : 0;
 
   const visibleSpanMs = useMemo(() => {
     if (safeDuration <= 0) return 1000;
@@ -118,16 +116,18 @@ export default function TimelineSelector({
         }
       }
 
+      const origSeg = segId ? segments.find((s) => s.id === segId) : undefined;
       dragRef.current = {
         mode,
         segmentId: segId,
         startX: x,
-        origStartMs: segId ? (segments.find((s) => s.id === segId)?.startMs ?? 0) : ms,
-        origEndMs: segId ? (segments.find((s) => s.id === segId)?.endMs ?? 0) : ms,
+        origStartMs: origSeg?.startMs ?? ms,
+        origEndMs: origSeg?.endMs ?? ms,
         viewStartMs,
       };
 
       if (mode === 'scrub') {
+        setSelectedId(null);
         onSeek(ms);
       } else if (segId) {
         setSelectedId(segId);
@@ -199,19 +199,6 @@ export default function TimelineSelector({
     const step = visibleSpanMs * 0.5;
     setViewStartMs((prev) => Math.min(Math.max(0, safeDuration - visibleSpanMs), prev + step));
   }, [safeDuration, visibleSpanMs]);
-
-  const handleStartMark = useCallback(() => {
-    if (markingStart === null) {
-      setMarkingStart(safeCurrent);
-    } else {
-      const startMs = Math.min(markingStart, safeCurrent);
-      const endMs = Math.max(markingStart, safeCurrent);
-      if (endMs - startMs >= MIN_SEGMENT_MS) {
-        onAddSegment(startMs, endMs, markKind);
-      }
-      setMarkingStart(null);
-    }
-  }, [markKind, markingStart, onAddSegment, safeCurrent]);
 
   const handleDeleteSelected = useCallback(() => {
     if (selectedId) {
@@ -396,71 +383,15 @@ export default function TimelineSelector({
         </View>
       </View>
 
-      <View className="flex-row items-center justify-between mb-2">
-        <View className="flex-row gap-2">
+      {selectedId ? (
+        <View className="flex-row justify-end">
           <Pressable
-            onPress={() => setMarkKind('narration')}
-            className={[
-              'px-3 py-1.5 rounded-lg border',
-              markKind === 'narration'
-                ? 'bg-danger/20 border-danger'
-                : 'bg-card dark:bg-dark-card border-border dark:border-dark-border',
-            ].join(' ')}
+            onPress={handleDeleteSelected}
+            className="px-3 py-1.5 rounded-lg bg-danger/20 border border-danger active:opacity-60 flex-row items-center"
           >
-            <Text className={markKind === 'narration' ? 'text-xs font-semibold text-danger' : 'text-xs text-muted dark:text-dark-muted'}>
-              Narration
-            </Text>
+            <Ionicons name="trash-outline" size={14} color="#EF4444" />
+            <Text className="text-xs font-semibold text-danger ml-1">Delete selected</Text>
           </Pressable>
-          <Pressable
-            onPress={() => setMarkKind('breath')}
-            className={[
-              'px-3 py-1.5 rounded-lg border',
-              markKind === 'breath'
-                ? 'bg-warning/20 border-warning'
-                : 'bg-card dark:bg-dark-card border-border dark:border-dark-border',
-            ].join(' ')}
-          >
-            <Text className={markKind === 'breath' ? 'text-xs font-semibold text-warning' : 'text-xs text-muted dark:text-dark-muted'}>
-              Breath
-            </Text>
-          </Pressable>
-        </View>
-
-        <View className="flex-row gap-2">
-          <Pressable
-            onPress={handleStartMark}
-            className={[
-              'px-3 py-1.5 rounded-lg border flex-row items-center',
-              markingStart !== null
-                ? 'bg-danger/20 border-danger'
-                : 'bg-card dark:bg-dark-card border-border dark:border-dark-border',
-            ].join(' ')}
-          >
-            <Ionicons
-              name={markingStart !== null ? 'stop-circle-outline' : 'flag-outline'}
-              size={14}
-              color={markingStart !== null ? '#EF4444' : '#64748B'}
-            />
-            <Text className={markingStart !== null ? 'text-xs font-semibold text-danger ml-1' : 'text-xs text-muted dark:text-dark-muted ml-1'}>
-              {markingStart !== null ? 'Set End' : 'Set Start'}
-            </Text>
-          </Pressable>
-          {selectedId ? (
-            <Pressable
-              onPress={handleDeleteSelected}
-              className="px-3 py-1.5 rounded-lg bg-danger/20 border border-danger active:opacity-60"
-            >
-              <Ionicons name="trash-outline" size={14} color="#EF4444" />
-            </Pressable>
-          ) : null}
-        </View>
-      </View>
-
-      {markingStart !== null ? (
-        <View className="bg-danger/10 dark:bg-danger/20 rounded-lg px-3 py-2 mb-2">
-          <Text className="text-xs text-danger dark:text-danger text-center">
-            Marking {markKind} from {fmt(markingStart / 1000)}. Tap Set End at the end point.
-          </Text>
         </View>
       ) : null}
     </View>
