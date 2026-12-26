@@ -10,7 +10,7 @@ import RNFS from 'react-native-fs';
 import type { RootStackParamList } from '@/types/navigation';
 import type { TimeRange } from '@/types/narration';
 import type { AutoSpeechRange } from '@/api/jobs';
-import { muteAndMix } from '@/api/tasks';
+import { muteAndMix, previewMix, type MixOptions, type ReverbLevel } from '@/api/tasks';
 import { removeServiceJob } from '@/services/uploadService';
 import { getErrorMessage } from '@/utils/error';
 import { useJobStore } from '@/store/useJobStore';
@@ -18,6 +18,8 @@ import ScreenHeader from '@/components/ScreenHeader';
 import AppCard from '@/components/AppCard';
 import AppButton from '@/components/AppButton';
 import SectionHeader from '@/components/SectionHeader';
+import SegmentedControl from '@/components/SegmentedControl';
+import NumberStepper from '@/components/NumberStepper';
 import LoadingOverlay from '@/components/LoadingOverlay';
 import TimelineSelector, { type TimelineSegment } from '@/components/TimelineSelector';
 
@@ -30,6 +32,18 @@ interface ReviewSegment extends TimeRange {
   isAutoDetected: boolean;
 }
 
+const LOUDNESS_OPTIONS = [
+  { label: '-16 LUFS', value: -16 },
+  { label: '-14 LUFS', value: -14 },
+  { label: '-12 LUFS', value: -12 },
+];
+
+const REVERB_OPTIONS: { label: string; value: ReverbLevel }[] = [
+  { label: 'None', value: 'none' },
+  { label: 'Light', value: 'light' },
+  { label: 'Medium', value: 'medium' },
+];
+
 export default function NarrationMarkerScreen(): React.ReactElement {
   const navigation = useNavigation<Nav>();
   const route = useRoute<Route>();
@@ -38,12 +52,20 @@ export default function NarrationMarkerScreen(): React.ReactElement {
   const job = useJobStore((s) => s.getJob(jobId));
 
   const [segments, setSegments] = useState<ReviewSegment[]>([]);
-  const [isProcessing, setIsProcessing] = useState(false);
+  const [isPreviewing, setIsPreviewing] = useState(false);
+  const [isConfirming, setIsConfirming] = useState(false);
+  const [isPlayingPreview, setIsPlayingPreview] = useState(false);
   const [currentMs, setCurrentMs] = useState(0);
   const [durationMs, setDurationMs] = useState(0);
   const [markingStart, setMarkingStart] = useState<number | null>(null);
   const [markKind, setMarkKind] = useState<SegmentKind>('narration');
+  const [mixOptions, setMixOptions] = useState<MixOptions>({
+    loudnessTarget: -14,
+    reverbLevel: 'light',
+    mixBalanceDb: 0,
+  });
   const hasLoaded = useRef(false);
+  const previewUrlRef = useRef<string | null>(null);
 
   const progress = useProgress();
   const playerState = usePlaybackState();
@@ -132,22 +154,55 @@ export default function NarrationMarkerScreen(): React.ReactElement {
     setMarkingStart(null);
   }, [currentMs, handleAddSegment, markKind, markingStart]);
 
+  const collectRanges = useCallback((): TimeRange[] => {
+    const narrationRanges = segments
+      .filter((s) => s.kind === 'narration')
+      .map(({ id, startMs, endMs }) => ({ id, startMs, endMs }));
+    const breathRanges = segments
+      .filter((s) => s.kind === 'breath')
+      .map(({ id, startMs, endMs }) => ({ id, startMs, endMs }));
+    return [...narrationRanges, ...breathRanges];
+  }, [segments]);
+
+  const handlePreview = useCallback(async () => {
+    if (!job) return;
+    const mixId = job.mergedId ?? job.jobId;
+    setIsPreviewing(true);
+    try {
+      const ranges = collectRanges();
+      const result = await previewMix(mixId, ranges, mixOptions);
+      previewUrlRef.current = result.outputUrl;
+      try {
+        await TrackPlayer.reset();
+        await TrackPlayer.add({
+          id: `preview_${Date.now()}`,
+          url: result.outputUrl,
+          title: `${audioFile.name} (preview)`,
+          artist: 'Preview',
+        });
+        await TrackPlayer.play();
+        setIsPlayingPreview(true);
+      } catch (e) {
+        console.log('[NM] preview play error', e);
+      }
+      Toast.show({ type: 'success', text1: 'Preview ready', text2: 'Playing mixed preview.' });
+    } catch (e) {
+      Toast.show({ type: 'error', text1: 'Preview failed', text2: getErrorMessage(e) });
+    } finally {
+      setIsPreviewing(false);
+    }
+  }, [audioFile.name, collectRanges, job, mixOptions]);
+
   const handleConfirm = useCallback(async () => {
     if (!job || !job.accompanimentUrl || !vocalsUrl) {
       Alert.alert('Missing stems', 'Cannot process without vocal and accompaniment tracks.');
       return;
     }
     const mixId = job.mergedId ?? job.jobId;
-    console.log('[NM] handleConfirm start, mixId =', mixId);
-    setIsProcessing(true);
+    setIsConfirming(true);
     try {
-      const narrationRanges = segments.filter((s) => s.kind === 'narration').map(({ id, startMs, endMs }) => ({ id, startMs, endMs }));
-      const breathRanges = segments.filter((s) => s.kind === 'breath').map(({ id, startMs, endMs }) => ({ id, startMs, endMs }));
-
-      const allRanges = [...narrationRanges, ...breathRanges];
-      console.log('[NM] allRanges =', JSON.stringify(allRanges));
-      const result = await muteAndMix(mixId, allRanges, true);
-      console.log('[NM] muteAndMix result =', JSON.stringify(result));
+      const allRanges = collectRanges();
+      const result = await muteAndMix(mixId, allRanges, true, mixOptions);
       updateJob(jobId, {
         status: 'completed',
         outputUrl: result.outputUrl,
@@ -166,15 +221,13 @@ export default function NarrationMarkerScreen(): React.ReactElement {
         }
       } catch {}
       Toast.show({ type: 'success', text1: 'Complete', text2: 'Final audio saved.' });
-      console.log('[NM] navigating back');
       navigation.goBack();
     } catch (e) {
-      console.log('[NM] handleConfirm error =', String(e));
       Toast.show({ type: 'error', text1: 'Failed', text2: getErrorMessage(e) });
     } finally {
-      setIsProcessing(false);
+      setIsConfirming(false);
     }
-  }, [job, jobId, navigation, segments, updateJob, vocalsUrl]);
+  }, [collectRanges, job, jobId, mixOptions, navigation, updateJob, vocalsUrl]);
 
   const fmt = (s: number) => `${Math.floor(s / 60)}:${Math.floor(s % 60).toString().padStart(2, '0')}`;
 
@@ -190,7 +243,6 @@ export default function NarrationMarkerScreen(): React.ReactElement {
           currentMs={currentMs}
           segments={segments}
           onSeek={(ms) => void handleSeek(ms)}
-          onAddSegment={handleAddSegment}
           onUpdateSegment={handleUpdateSegment}
           onRemoveSegment={handleRemoveSegment}
         />
@@ -286,6 +338,44 @@ export default function NarrationMarkerScreen(): React.ReactElement {
         ) : null}
       </AppCard>
 
+      <SectionHeader title="Mix settings" />
+      <AppCard className="mb-4">
+        <Text className="text-xs text-muted dark:text-dark-muted mb-2">Loudness target</Text>
+        <SegmentedControl<number>
+          options={LOUDNESS_OPTIONS}
+          value={mixOptions.loudnessTarget}
+          onChange={(v) => setMixOptions((o) => ({ ...o, loudnessTarget: v }))}
+        />
+        <Text className="text-xs text-muted dark:text-dark-muted mt-3 mb-2">Reverb</Text>
+        <SegmentedControl<ReverbLevel>
+          options={REVERB_OPTIONS}
+          value={mixOptions.reverbLevel}
+          onChange={(v) => setMixOptions((o) => ({ ...o, reverbLevel: v }))}
+        />
+        <View className="mt-3">
+          <NumberStepper
+            label="Vocal balance"
+            description="Positive = louder vocals, negative = louder accompaniment"
+            value={mixOptions.mixBalanceDb}
+            onChange={(v) => setMixOptions((o) => ({ ...o, mixBalanceDb: v }))}
+            min={-3}
+            max={3}
+            step={1}
+            unit="dB"
+            decimals={0}
+          />
+        </View>
+        <View className="mt-3">
+          <AppButton
+            label={isPreviewing ? 'Rendering preview…' : 'Preview Mix'}
+            onPress={() => void handlePreview()}
+            iconName="play-circle-outline"
+            variant="secondary"
+            fullWidth
+          />
+        </View>
+      </AppCard>
+
       <SectionHeader title={`Segments (${segments.length})`} />
     </View>
   );
@@ -345,7 +435,10 @@ export default function NarrationMarkerScreen(): React.ReactElement {
           </View>
         )}
       />
-      <LoadingOverlay visible={isProcessing} message="Mixing and normalizing…" />
+      <LoadingOverlay
+        visible={isPreviewing || isConfirming}
+        message={isPreviewing ? 'Rendering preview mix…' : 'Mixing and normalizing…'}
+      />
     </SafeAreaView>
   );
       }
