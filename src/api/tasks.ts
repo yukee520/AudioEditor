@@ -10,15 +10,16 @@ export interface FinalizeResult {
   outputUrl: string;
 }
 
-export interface TranscribeSegment {
-  startMs: number;
-  endMs: number;
-  text: string;
-}
+export type ReverbLevel = 'none' | 'light' | 'medium';
+export type CompressionLevel = 'off' | 'light' | 'medium';
 
-export interface TranscribeResult {
-  segments: TranscribeSegment[];
-  language: string;
+export interface MixOptions {
+  loudnessTarget: number;
+  reverbLevel: ReverbLevel;
+  mixBalanceDb: number;
+  compression: CompressionLevel;
+  brightnessDb: number;
+  truePeak: number;
 }
 
 function absoluteUrl(path: string): string {
@@ -44,16 +45,21 @@ export async function separateAudio(
   return { jobId: response.data.jobId };
 }
 
-export async function muteAndMix(
+export async function previewMix(
   jobId: string,
   ranges: TimeRange[],
-  useBreathProcessed: boolean,
+  options: MixOptions,
 ): Promise<FinalizeResult> {
   const form = new FormData();
   form.append('job_id', jobId);
   form.append('ranges', JSON.stringify(ranges.map((r) => ({ startMs: r.startMs, endMs: r.endMs }))));
-  form.append('use_breath_processed', useBreathProcessed ? 'true' : 'false');
-  const response = await apiClient.post<{ outputUrl: string }>('/api/mute-and-mix', form, {
+  form.append('loudness_target', String(options.loudnessTarget));
+  form.append('reverb_level', options.reverbLevel);
+  form.append('mix_balance_db', String(options.mixBalanceDb));
+  form.append('compression', options.compression);
+  form.append('brightness_db', String(options.brightnessDb));
+  form.append('true_peak', String(options.truePeak));
+  const response = await apiClient.post<{ outputUrl: string }>('/api/preview-mix', form, {
     headers: { 'Content-Type': undefined } as unknown as Record<string, string>,
     transformRequest: (data) => data,
     timeout: 300000,
@@ -61,14 +67,26 @@ export async function muteAndMix(
   return { outputUrl: absoluteUrl(response.data.outputUrl) };
 }
 
-export async function transcribeAudio(jobId: string): Promise<TranscribeResult> {
-  const response = await apiClient.post<TranscribeResult>(
-    '/api/transcribe',
-    { jobId },
-    { timeout: 600000 },
-  );
-  return {
-    segments: response.data.segments ?? [],
-    language: response.data.language ?? 'unknown',
-  };
+export async function muteAndMix(
+  jobId: string,
+  ranges: TimeRange[],
+  useBreathProcessed: boolean,
+  options: MixOptions,
+): Promise<FinalizeResult> {
+  const form = new FormData();
+  form.append('job_id', jobId);
+  form.append('ranges', JSON.stringify(ranges.map((r) => ({ startMs: r.startMs, endMs: r.endMs }))));
+  form.append('use_breath_processed', useBreathProcessed ? 'true' : 'false');
+  form.append('loudness_target', String(options.loudnessTarget));
+  form.append('reverb_level', options.reverbLevel);
+  form.append('mix_balance_db', String(options.mixBalanceDb));
+  form.append('compression', options.compression);
+  form.append('brightness_db', String(options.brightnessDb));
+  form.append('true_peak', String(options.truePeak));
+  const response = await apiClient.post<{ outputUrl: string }>('/api/mute-and-mix', form, {
+    headers: { 'Content-Type': undefined } as unknown as Record<string, string>,
+    transformRequest: (data) => data,
+    timeout: 300000,
+  });
+  return { outputUrl: absoluteUrl(response.data.outputUrl) };
 }
