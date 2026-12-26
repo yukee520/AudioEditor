@@ -10,7 +10,13 @@ import RNFS from 'react-native-fs';
 import type { RootStackParamList } from '@/types/navigation';
 import type { TimeRange } from '@/types/narration';
 import type { AutoSpeechRange } from '@/api/jobs';
-import { muteAndMix, previewMix, type MixOptions, type ReverbLevel } from '@/api/tasks';
+import {
+  muteAndMix,
+  previewMix,
+  type MixOptions,
+  type ReverbLevel,
+  type CompressionLevel,
+} from '@/api/tasks';
 import { removeServiceJob } from '@/services/uploadService';
 import { getErrorMessage } from '@/utils/error';
 import { useJobStore } from '@/store/useJobStore';
@@ -32,16 +38,48 @@ interface ReviewSegment extends TimeRange {
   isAutoDetected: boolean;
 }
 
+type PresetName = 'music' | 'reading';
+
+const PRESETS: Record<PresetName, MixOptions> = {
+  music: {
+    loudnessTarget: -14,
+    reverbLevel: 'light',
+    mixBalanceDb: 0,
+    compression: 'light',
+    brightnessDb: 1,
+    truePeak: -1.5,
+  },
+  reading: {
+    loudnessTarget: -16,
+    reverbLevel: 'none',
+    mixBalanceDb: 0,
+    compression: 'light',
+    brightnessDb: 0,
+    truePeak: -1.5,
+  },
+};
+
 const LOUDNESS_OPTIONS = [
-  { label: '-16 LUFS', value: -16 },
-  { label: '-14 LUFS', value: -14 },
-  { label: '-12 LUFS', value: -12 },
+  { label: '-16', value: -16 },
+  { label: '-14', value: -14 },
+  { label: '-12', value: -12 },
 ];
 
 const REVERB_OPTIONS: { label: string; value: ReverbLevel }[] = [
   { label: 'None', value: 'none' },
   { label: 'Light', value: 'light' },
   { label: 'Medium', value: 'medium' },
+];
+
+const COMPRESSION_OPTIONS: { label: string; value: CompressionLevel }[] = [
+  { label: 'Off', value: 'off' },
+  { label: 'Light', value: 'light' },
+  { label: 'Medium', value: 'medium' },
+];
+
+const TRUE_PEAK_OPTIONS = [
+  { label: '-1.5 dBTP', value: -1.5 },
+  { label: '-1.0 dBTP', value: -1.0 },
 ];
 
 export default function NarrationMarkerScreen(): React.ReactElement {
@@ -54,18 +92,13 @@ export default function NarrationMarkerScreen(): React.ReactElement {
   const [segments, setSegments] = useState<ReviewSegment[]>([]);
   const [isPreviewing, setIsPreviewing] = useState(false);
   const [isConfirming, setIsConfirming] = useState(false);
-  const [isPlayingPreview, setIsPlayingPreview] = useState(false);
   const [currentMs, setCurrentMs] = useState(0);
   const [durationMs, setDurationMs] = useState(0);
   const [markingStart, setMarkingStart] = useState<number | null>(null);
   const [markKind, setMarkKind] = useState<SegmentKind>('narration');
-  const [mixOptions, setMixOptions] = useState<MixOptions>({
-    loudnessTarget: -14,
-    reverbLevel: 'light',
-    mixBalanceDb: 0,
-  });
+  const [mixOptions, setMixOptions] = useState<MixOptions>(PRESETS.music);
+  const [preset, setPreset] = useState<PresetName>('music');
   const hasLoaded = useRef(false);
-  const previewUrlRef = useRef<string | null>(null);
 
   const progress = useProgress();
   const playerState = usePlaybackState();
@@ -164,6 +197,11 @@ export default function NarrationMarkerScreen(): React.ReactElement {
     return [...narrationRanges, ...breathRanges];
   }, [segments]);
 
+  const applyPreset = useCallback((name: PresetName) => {
+    setPreset(name);
+    setMixOptions(PRESETS[name]);
+  }, []);
+
   const handlePreview = useCallback(async () => {
     if (!job) return;
     const mixId = job.mergedId ?? job.jobId;
@@ -171,7 +209,6 @@ export default function NarrationMarkerScreen(): React.ReactElement {
     try {
       const ranges = collectRanges();
       const result = await previewMix(mixId, ranges, mixOptions);
-      previewUrlRef.current = result.outputUrl;
       try {
         await TrackPlayer.reset();
         await TrackPlayer.add({
@@ -181,7 +218,6 @@ export default function NarrationMarkerScreen(): React.ReactElement {
           artist: 'Preview',
         });
         await TrackPlayer.play();
-        setIsPlayingPreview(true);
       } catch (e) {
         console.log('[NM] preview play error', e);
       }
@@ -338,43 +374,140 @@ export default function NarrationMarkerScreen(): React.ReactElement {
         ) : null}
       </AppCard>
 
-      <SectionHeader title="Mix settings" />
+      <SectionHeader title="Preset" />
       <AppCard className="mb-4">
-        <Text className="text-xs text-muted dark:text-dark-muted mb-2">Loudness target</Text>
+        <Text className="text-xs text-muted dark:text-dark-muted mb-2">
+          Pick a starting point, then fine-tune below.
+        </Text>
+        <View className="flex-row gap-2">
+          <Pressable
+            onPress={() => applyPreset('music')}
+            className={[
+              'flex-1 px-3 py-2 rounded-lg border items-center',
+              preset === 'music'
+                ? 'bg-primary/20 border-primary'
+                : 'bg-card dark:bg-dark-card border-border dark:border-dark-border',
+            ].join(' ')}
+          >
+            <Text className={preset === 'music' ? 'text-sm font-semibold text-primary' : 'text-sm text-text dark:text-dark-text'}>
+              Music
+            </Text>
+            <Text className="text-xs text-muted dark:text-dark-muted mt-1 text-center">
+              -14 LUFS · light reverb · +1 dB brightness
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={() => applyPreset('reading')}
+            className={[
+              'flex-1 px-3 py-2 rounded-lg border items-center',
+              preset === 'reading'
+                ? 'bg-primary/20 border-primary'
+                : 'bg-card dark:bg-dark-card border-border dark:border-dark-border',
+            ].join(' ')}
+          >
+            <Text className={preset === 'reading' ? 'text-sm font-semibold text-primary' : 'text-sm text-text dark:text-dark-text'}>
+              Reading
+            </Text>
+            <Text className="text-xs text-muted dark:text-dark-muted mt-1 text-center">
+              -16 LUFS · no reverb · flat brightness
+            </Text>
+          </Pressable>
+        </View>
+      </AppCard>
+
+      <SectionHeader title="Mix settings" />
+
+      <AppCard className="mb-4">
+        <Text className="text-sm font-semibold text-text dark:text-dark-text">Loudness target</Text>
+        <Text className="text-xs text-muted dark:text-dark-muted mb-2">
+          Target integrated loudness of the final mix (overall volume, vocals + accompaniment together). -14 LUFS matches Spotify/Apple Music; -16 LUFS is calmer for readings; -12 LUFS is louder for phone speakers.
+        </Text>
         <SegmentedControl<number>
           options={LOUDNESS_OPTIONS}
           value={mixOptions.loudnessTarget}
           onChange={(v) => setMixOptions((o) => ({ ...o, loudnessTarget: v }))}
         />
-        <Text className="text-xs text-muted dark:text-dark-muted mt-3 mb-2">Reverb</Text>
+      </AppCard>
+
+      <AppCard className="mb-4">
+        <Text className="text-sm font-semibold text-text dark:text-dark-text">Reverb</Text>
+        <Text className="text-xs text-muted dark:text-dark-muted mb-2">
+          Adds a subtle room/echo to the vocal track only. "Light" adds gentle space (30 ms / 15%); "Medium" is fuller (40 ms / 20%). "None" keeps vocals completely dry.
+        </Text>
         <SegmentedControl<ReverbLevel>
           options={REVERB_OPTIONS}
           value={mixOptions.reverbLevel}
           onChange={(v) => setMixOptions((o) => ({ ...o, reverbLevel: v }))}
         />
-        <View className="mt-3">
-          <NumberStepper
-            label="Vocal balance"
-            description="Positive = louder vocals, negative = louder accompaniment"
-            value={mixOptions.mixBalanceDb}
-            onChange={(v) => setMixOptions((o) => ({ ...o, mixBalanceDb: v }))}
-            min={-3}
-            max={3}
-            step={1}
-            unit="dB"
-            decimals={0}
-          />
-        </View>
-        <View className="mt-3">
-          <AppButton
-            label={isPreviewing ? 'Rendering preview…' : 'Preview Mix'}
-            onPress={() => void handlePreview()}
-            iconName="play-circle-outline"
-            variant="secondary"
-            fullWidth
-          />
-        </View>
       </AppCard>
+
+      <AppCard className="mb-4">
+        <Text className="text-sm font-semibold text-text dark:text-dark-text">Vocal balance</Text>
+        <Text className="text-xs text-muted dark:text-dark-muted mb-2">
+          Relative level between vocals and accompaniment. Positive values raise the vocals and lower the accompaniment; negative values do the opposite. 0 dB keeps them balanced.
+        </Text>
+        <NumberStepper
+          label=""
+          value={mixOptions.mixBalanceDb}
+          onChange={(v) => setMixOptions((o) => ({ ...o, mixBalanceDb: v }))}
+          min={-3}
+          max={3}
+          step={1}
+          unit="dB"
+          decimals={0}
+        />
+      </AppCard>
+
+      <AppCard className="mb-4">
+        <Text className="text-sm font-semibold text-text dark:text-dark-text">Compression</Text>
+        <Text className="text-xs text-muted dark:text-dark-muted mb-2">
+          Reduces dynamic range so quieter parts sound fuller. "Light" (2:1) is transparent; "Medium" (4:1) is denser. "Off" leaves dynamics untouched. Compression does not change tone color.
+        </Text>
+        <SegmentedControl<CompressionLevel>
+          options={COMPRESSION_OPTIONS}
+          value={mixOptions.compression}
+          onChange={(v) => setMixOptions((o) => ({ ...o, compression: v }))}
+        />
+      </AppCard>
+
+      <AppCard className="mb-4">
+        <Text className="text-sm font-semibold text-text dark:text-dark-text">Brightness</Text>
+        <Text className="text-xs text-muted dark:text-dark-muted mb-2">
+          Boosts or cuts the vocal around 3 kHz. Positive values make vocals brighter and more forward; negative values make them warmer. Large changes will slightly alter tone color.
+        </Text>
+        <NumberStepper
+          label=""
+          value={mixOptions.brightnessDb}
+          onChange={(v) => setMixOptions((o) => ({ ...o, brightnessDb: v }))}
+          min={-3}
+          max={3}
+          step={1}
+          unit="dB"
+          decimals={0}
+        />
+      </AppCard>
+
+      <AppCard className="mb-4">
+        <Text className="text-sm font-semibold text-text dark:text-dark-text">True peak ceiling</Text>
+        <Text className="text-xs text-muted dark:text-dark-muted mb-2">
+          Maximum allowed peak level in the final file. -1.5 dBTP is conservative (safer against clipping when re-encoded); -1.0 dBTP is slightly louder but closer to clipping.
+        </Text>
+        <SegmentedControl<number>
+          options={TRUE_PEAK_OPTIONS}
+          value={mixOptions.truePeak}
+          onChange={(v) => setMixOptions((o) => ({ ...o, truePeak: v }))}
+        />
+      </AppCard>
+
+      <View className="mb-4">
+        <AppButton
+          label={isPreviewing ? 'Rendering preview…' : 'Preview Mix'}
+          onPress={() => void handlePreview()}
+          iconName="play-circle-outline"
+          variant="secondary"
+          fullWidth
+        />
+      </View>
 
       <SectionHeader title={`Segments (${segments.length})`} />
     </View>
@@ -441,4 +574,4 @@ export default function NarrationMarkerScreen(): React.ReactElement {
       />
     </SafeAreaView>
   );
-      }
+}
