@@ -103,7 +103,14 @@ export default function FilePickerScreen(): React.ReactElement {
     try {
       const jobId = generateId('job');
       const now = Date.now();
-      await startUploadJob(jobId, extracted.uri.replace('file://', ''), extracted.fileName, mode);
+      await startUploadJob(
+        jobId,
+        extracted.uri.replace('file://', ''),
+        extracted.fileName,
+        mode,
+        loudnessTarget,
+        compression,
+      );
 
       upsertJob({
         jobId,
@@ -133,7 +140,7 @@ export default function FilePickerScreen(): React.ReactElement {
       isStartingRef.current = false;
       setIsStarting(false);
     }
-  }, [extracted, mode, navigation, selected, upsertJob]);
+  }, [compression, extracted, loudnessTarget, mode, navigation, selected, upsertJob]);
 
   return (
     <SafeAreaView className="flex-1 bg-background dark:bg-dark-bg" edges={['top', 'left', 'right']}>
