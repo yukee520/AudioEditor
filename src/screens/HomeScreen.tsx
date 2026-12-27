@@ -5,6 +5,7 @@ import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '@/types/navigation';
 import type { LocalJob } from '@/store/useJobStore';
+import type { RemoteJobStatus, JobMode } from '@/api/jobs';
 import { useJobStore } from '@/store/useJobStore';
 import { listJobs } from '@/api/jobs';
 import { getServiceJobs, type ServiceJob } from '@/services/uploadService';
@@ -27,6 +28,17 @@ function toTaskStatus(status: string): 'pending' | 'processing' | 'completed' | 
   return 'processing';
 }
 
+function mapServiceStatus(s: ServiceJob['status']): RemoteJobStatus {
+  switch (s) {
+    case 'uploading': return 'separating';
+    case 'separating': return 'separating';
+    case 'review_ready': return 'review_ready';
+    case 'completed': return 'completed';
+    case 'failed': return 'failed';
+    default: return 'queued';
+  }
+}
+
 export default function HomeScreen(): React.ReactElement {
   const navigation = useNavigation<HomeNavigation>();
   const { isDark } = useAppTheme();
@@ -40,32 +52,68 @@ export default function HomeScreen(): React.ReactElement {
     try {
       const serviceJobs = await getServiceJobs();
       for (const sj of serviceJobs) {
-        const local = jobs.find((j) => j.jobId === sj.jobId);
-        const mapped = sj.status === 'review_ready' ? 'review_ready' : sj.status === 'failed' ? 'failed' : sj.status === 'separating' ? 'separating' : 'queued';
+        const local = jobs.find(
+          (j) => j.jobId === sj.jobId || j.jobId === sj.localJobId || j.mergedId === sj.jobId,
+        );
+        if (local?.status === 'completed') continue;
+        const mapped = mapServiceStatus(sj.status);
         if (!local) {
           upsertJob({
-            jobId: sj.jobId, fileName: `Job ${sj.jobId}`, sourceUri: '',
-            mode: 'song', status: mapped as LocalJob['status'],
-            vocalsUrl: sj.vocalsUrl, accompanimentUrl: sj.accompanimentUrl,
-            fullMixUrl: null, outputUrl: null, autoSpeechRanges: [],
-            error: sj.error, ranges: [], createdAt: sj.updatedAt, updatedAt: sj.updatedAt,
-          });
-        } else if (mapped !== local.status) {
-          updateJob(sj.jobId, {
-            status: mapped as LocalJob['status'],
+            jobId: sj.jobId,
+            mergedId: sj.mergedId ?? null,
+            fileName: `Job ${sj.jobId}`,
+            sourceUri: '',
+            mode: 'song' as JobMode,
+            status: mapped,
             vocalsUrl: sj.vocalsUrl,
             accompanimentUrl: sj.accompanimentUrl,
+            fullMixUrl: null,
+            outputUrl: sj.outputUrl ?? null,
+            autoSpeechRanges: [],
+            transcript: [],
+            error: sj.error,
+            ranges: [],
+            createdAt: sj.updatedAt,
+            updatedAt: sj.updatedAt,
+          });
+        } else if (
+          mapped !== local.status ||
+          sj.vocalsUrl !== local.vocalsUrl ||
+          sj.accompanimentUrl !== local.accompanimentUrl ||
+          (sj.mergedId ?? null) !== local.mergedId ||
+          sj.error !== local.error
+        ) {
+          updateJob(local.jobId, {
+            status: mapped,
+            vocalsUrl: sj.vocalsUrl,
+            accompanimentUrl: sj.accompanimentUrl,
+            mergedId: sj.mergedId ?? local.mergedId,
             error: sj.error,
           });
         }
       }
+
       try {
         const remote = await listJobs();
         for (const r of remote) {
-          const local = jobs.find((j) => j.jobId === r.jobId);
-          if (!local || local.status === 'review_ready') continue;
-          if (r.status !== local.status) {
-            updateJob(r.jobId, { status: r.status, outputUrl: r.outputUrl, error: r.error });
+          const local = jobs.find(
+            (j) => j.jobId === r.jobId || j.mergedId === r.jobId,
+          );
+          if (!local) continue;
+          if (local.status === 'completed' || local.status === 'review_ready') continue;
+          const remoteTranscriptLen = r.transcript?.length ?? 0;
+          const localTranscriptLen = local.transcript?.length ?? 0;
+          if (
+            r.status !== local.status ||
+            r.outputUrl !== local.outputUrl ||
+            remoteTranscriptLen !== localTranscriptLen
+          ) {
+            updateJob(local.jobId, {
+              status: r.status,
+              outputUrl: r.outputUrl,
+              error: r.error,
+              transcript: r.transcript ?? local.transcript,
+            });
           }
         }
       } catch {}
@@ -154,4 +202,4 @@ export default function HomeScreen(): React.ReactElement {
       />
     </SafeAreaView>
   );
-      }
+}
