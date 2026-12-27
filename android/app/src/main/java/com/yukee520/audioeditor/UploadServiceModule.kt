@@ -16,12 +16,23 @@ class UploadServiceModule(reactContext: ReactApplicationContext) :
     override fun getName(): String = "UploadService"
 
     @ReactMethod
-    fun startJob(jobId: String, audioPath: String, fileName: String, promise: Promise) {
+    fun startJob(
+        jobId: String,
+        audioPath: String,
+        fileName: String,
+        mode: String,
+        loudnessTarget: Double,
+        compression: String,
+        promise: Promise,
+    ) {
         try {
             val intent = Intent(reactApplicationContext, UploadService::class.java).apply {
                 putExtra("jobId", jobId)
                 putExtra("audioPath", audioPath)
                 putExtra("fileName", fileName)
+                putExtra("mode", mode)
+                putExtra("loudnessTarget", loudnessTarget)
+                putExtra("compression", compression)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 reactApplicationContext.startForegroundService(intent)
@@ -95,4 +106,4 @@ class UploadServiceModule(reactContext: ReactApplicationContext) :
             promise.reject("E_CLEAR", e.message ?: "Failed to clear log", e)
         }
     }
-    }
+}
