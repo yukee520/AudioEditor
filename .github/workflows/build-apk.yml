@@ -11,7 +11,7 @@ jobs:
   build:
     name: Build Release APK
     runs-on: ubuntu-22.04
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
@@ -46,54 +46,13 @@ jobs:
           fi
           echo "$KEYSTORE_BASE64" | base64 -d > android/app/release.keystore
           if [ ! -s android/app/release.keystore ]; then
-            echo "::error::Decoded keystore is empty. Check that KEYSTORE_BASE64 is a valid base64 string."
+            echo "::error::Decoded keystore is empty"
             exit 1
           fi
           echo "Keystore decoded successfully: $(stat -c%s android/app/release.keystore) bytes"
 
       - name: Make gradlew executable
         run: chmod +x android/gradlew
-
-      - name: Verify project config files
-        run: |
-          echo "===== babel.config.js ====="
-          cat babel.config.js || echo "(missing)"
-          echo "===== metro.config.js ====="
-          cat metro.config.js || echo "(missing)"
-          echo "===== tailwind.config.js ====="
-          cat tailwind.config.js || echo "(missing)"
-          echo "===== global.css ====="
-          head -n 20 global.css || echo "(missing)"
-          echo "===== package.json (deps) ====="
-          node -e "const p=require('./package.json');console.log(JSON.stringify({dependencies:p.dependencies,devDependencies:p.devDependencies},null,2))"
-
-      - name: Debug JS bundle (manual)
-        run: |
-          set +e
-          npx react-native bundle \
-            --platform android \
-            --dev false \
-            --minify true \
-            --entry-file index.js \
-            --bundle-output /tmp/index.android.bundle \
-            --assets-dest /tmp/res \
-            > /tmp/bundle.log 2>&1
-          EXIT=$?
-          echo "===== BUNDLE EXIT CODE: $EXIT ====="
-          echo "===== BUNDLE LOG (last 300 lines) ====="
-          tail -n 300 /tmp/bundle.log
-          echo "===== ERROR LINES ====="
-          grep -n -B 2 -A 20 -E "(SyntaxError|Cannot find module|Unable to resolve|error:|Error:|ERROR)" /tmp/bundle.log || echo "(no explicit error lines)"
-          exit $EXIT
-
-      - name: Upload bundle log
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: bundle-log
-          path: /tmp/bundle.log
-          retention-days: 7
-          if-no-files-found: ignore
 
       - name: Build Release APK
         working-directory: android
@@ -112,9 +71,18 @@ jobs:
           echo "===== ROOT CAUSE ====="
           grep -n -A 30 "What went wrong" gradle-build.log || echo "(no 'What went wrong' section found)"
 
+          echo "===== KOTLIN ERRORS ====="
+          grep -n -E "^e: " gradle-build.log | head -n 80 || echo "(no kotlin errors)"
+
+          echo "===== KOTLIN WARNINGS ====="
+          grep -n -E "^w: " gradle-build.log | head -n 40 || echo "(no kotlin warnings)"
+
+          echo "===== JAVA / KOTLIN COMPILE ERRORS ====="
+          grep -n -E "(error:|Unresolved reference|Type mismatch|Cannot infer|None of the following|not enough information|Overload resolution)" gradle-build.log | head -n 60 || echo "(no compile errors)"
+
           echo "===== BUNDLER-RELATED ERRORS ====="
-          grep -n -B 3 -A 25 "createBundleReleaseJsAndAssets" gradle-build.log | head -n 300 || true
-          grep -n -B 2 -A 20 -E "(SyntaxError|Cannot find module|Unable to resolve|error:|ERROR)" gradle-build.log | head -n 300 || true
+          grep -n -B 3 -A 25 "createBundleReleaseJsAndAssets" gradle-build.log | head -n 200 || true
+          grep -n -B 2 -A 20 -E "(SyntaxError|Cannot find module|Unable to resolve)" gradle-build.log | head -n 100 || true
 
           echo "===== LAST 150 LINES ====="
           tail -n 150 gradle-build.log
