@@ -101,11 +101,12 @@ class UploadService : Service() {
     private fun runJobWithQueue(first: JobSpec) {
         var current: JobSpec? = first
         while (current != null) {
+            val job = current
             try {
-                runJob(current)
+                runJob(job)
             } catch (e: Exception) {
-                logDebug("Job failed ${current.jobId}: ${e.javaClass.simpleName}: ${e.message}")
-                saveResult(current.jobId, "failed", null, null, e.message ?: "Unknown error")
+                logDebug("Job failed ${job.jobId}: ${e.javaClass.simpleName}: ${e.message}")
+                saveResult(job.jobId, "failed", null, null, e.message ?: "Unknown error")
                 notify("Processing failed", e.message ?: "Unknown error")
             }
             synchronized(this@UploadService) {
@@ -114,8 +115,9 @@ class UploadService : Service() {
                     null
                 }
             }
-            if (current != null) {
-                logDebug("starting next queued job: ${current.jobId} mode=${current.mode}")
+            val next = current
+            if (next != null) {
+                logDebug("starting next queued job: ${next.jobId} mode=${next.mode}")
             }
         }
     }
